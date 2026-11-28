@@ -1,0 +1,13 @@
+{
+  "name": "ctxmage",
+  "owner": {
+    "name": "ctxmage"
+  },
+  "plugins": [
+    {
+      "name": "ctxmage",
+      "source": "./",
+      "description": "Builds a context map in the background and restores a small, relevant context after compaction or a fresh start to save tokens."
+    }
+  ]
+}

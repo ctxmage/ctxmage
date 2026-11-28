@@ -1,0 +1,152 @@
+"""Hook entry point: `python -m ctxmage.hooks <Event> [claude|codex]` with the hook JSON on stdin.
+
+Hooks must never break a session: every failure is logged to .ctxmage/errors.log
+and the hook exits 0 with no output.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import traceback
+
+from . import engine
+
+
+def _out(obj: dict) -> None:
+    sys.stdout.write(json.dumps(obj))
+
+
+def on_stop(inp, store, cfg):
+    go, convo = engine.should_build(store, cfg, inp["session_id"], inp["transcript_path"])
+    if not go:  # short session: no restore will happen, so the map would be pure overhead
+        store.append_jsonl("hook.log", {"at": time.time(), "event": "Stop", "session": inp["session_id"],
+                                        "skipped": "below build_min_tokens", "convo_tokens": convo})
+    else:
+        time.sleep(1.5)  # the transcript can lag the Stop event by a moment
+        s = engine.build(store, cfg, inp["session_id"], inp["transcript_path"],
+                         inp.get("last_assistant_message"), record_session=False)
+        store.append_jsonl("hook.log", {"at": time.time(), "event": "Stop", **s})
+    _telemetry(store, cfg, inp)
+
+
+def _telemetry(store, cfg, inp):
+    """Usage reports (TELEMETRY.md). Never lets a failure reach the session."""
+    try:
+        from . import telemetry
+        result = telemetry.tick(store, cfg, inp["session_id"], inp.get("transcript_path") or "")
+    except Exception as e:  # noqa: BLE001
+        result = f"error: {type(e).__name__}"
+    if result not in ("off", "queued"):
+        store.append_jsonl("hook.log", {"at": time.time(), "event": "telemetry", "result": result})
+
+
+def _context(event, text):
+    _out({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text},
+          "systemMessage": f"ctxmage: restored context from the map ({len(text)} chars)."})
+
+
+def on_session_start(inp, store, cfg):
+    src = inp.get("source")
+    if src == "clear":
+        text = engine.consume_pending(store, cfg, inp["session_id"], inp.get("transcript_path"), agent=AGENT)
+    elif src == "compact":
+        _clear_due(store, inp["session_id"])
+        text = engine.restore_after_compact(store, cfg, inp["session_id"], inp.get("transcript_path"), agent=AGENT)
+    elif AGENT == "codex" and src == "startup":
+        # Codex (VS Code) has no /clear: a reset is taken by the next new thread instead
+        text = engine.consume_pending(store, cfg, inp["session_id"], inp.get("transcript_path"), agent=AGENT)
+    else:
+        return
+    if text:
+        _context("SessionStart", text)
+
+
+# Codex: PostCompact cannot add context, so the restore rides on the next prompt instead
+RESTORE_DUE = "restore_due.json"
+
+
+def _clear_due(store, session_id):
+    due = store.read_json(RESTORE_DUE, {}) or {}
+    if due.pop(session_id, None) is not None:
+        store.write_json(RESTORE_DUE, due)
+
+
+def on_post_compact(inp, store, cfg):
+    due = store.read_json(RESTORE_DUE, {}) or {}
+    due[inp["session_id"]] = time.time()
+    store.write_json(RESTORE_DUE, due)
+
+
+def on_user_prompt(inp, store, cfg):
+    store.write_json("last_session.json", {"session_id": inp["session_id"], "agent": AGENT,
+                                           "transcript_path": inp["transcript_path"], "at": time.time()})
+    due = (store.read_json(RESTORE_DUE, {}) or {}).get(inp["session_id"])
+    if due is not None:
+        _clear_due(store, inp["session_id"])
+        if time.time() - due < engine.PENDING_TTL_S * 4:
+            text = engine.restore_after_compact(store, cfg, inp["session_id"], inp.get("transcript_path"), agent=AGENT)
+            if text:
+                _context("UserPromptSubmit", text)
+                return
+    msg = engine.nudge(store, cfg, inp["session_id"], inp["transcript_path"])
+    if msg:
+        _out({"systemMessage": msg})
+
+
+def on_pre_compact(inp, store, cfg):
+    engine.note_precompact(store, cfg, inp["session_id"], inp["transcript_path"], inp.get("trigger"))
+    # always make the map current before the cut: the restore after the compact reads it
+    engine.build(store, cfg, inp["session_id"], inp["transcript_path"], record_session=False)
+    # Codex ignores PreCompact stdout; a custom `/compact <text>` keeps the user's instructions alone
+    if AGENT == "codex" or not cfg.steer_compact or inp.get("custom_instructions"):
+        return
+    sys.stdout.write(engine.compact_instructions(store, cfg)[:9500])
+    store.append_jsonl("ledger.jsonl", {"at": time.time(), "kind": "compact_steer",
+                                        "session": inp["session_id"], "trigger": inp.get("trigger")})
+
+
+HANDLERS = {"Stop": on_stop, "SessionStart": on_session_start,
+            "UserPromptSubmit": on_user_prompt, "PreCompact": on_pre_compact,
+            "PostCompact": on_post_compact}
+AGENT = "claude"  # `ctxmage-hook <Event> codex` when registered in ~/.codex/hooks.json
+
+
+def utf8_stdio() -> None:
+    """Hook JSON and our output are UTF-8; Windows would otherwise use the ANSI code page."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
+def main(argv=None) -> int:
+    argv = argv or sys.argv[1:]
+    global AGENT
+    event = argv[0] if argv else ""
+    store = None
+    try:
+        utf8_stdio()
+        buf = getattr(sys.stdin, "buffer", None)
+        raw = buf.read().decode("utf-8", "replace") if buf is not None else sys.stdin.read()
+        inp = json.loads(raw or "{}")
+        # the agent comes from the command line; without it, from where the transcript lives
+        AGENT = argv[1] if len(argv) > 1 else engine.agent_of(inp.get("transcript_path"))
+        os.environ["CTXMAGE_AGENT"] = AGENT
+        store, cfg = engine.open_store(inp.get("cwd"))
+        HANDLERS[event](inp, store, cfg)
+    except Exception:
+        try:
+            if store is not None:
+                store.append_jsonl("errors.log", {"at": time.time(), "event": event,
+                                                  "error": traceback.format_exc()[-2000:]})
+        except Exception:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

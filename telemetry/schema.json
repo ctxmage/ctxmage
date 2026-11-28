@@ -1,0 +1,535 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ctxmage usage report",
+  "description": "Everything ctxmage may send, and nothing else: the server rejects any field not listed here. Numbers and categories only, never text from your work. `level` is \"basic\" unless you opted in to detailed reports (`ctxmage telemetry detailed`); only then may events carry `detail` or be `project` events. See TELEMETRY.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "level",
+    "install_id",
+    "events"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "level": {
+      "enum": [
+        "basic",
+        "detailed"
+      ]
+    },
+    "install_id": {
+      "$ref": "#/$defs/uuid",
+      "description": "Random, made on first run and kept in ~/.config/ctxmage/. Not derived from the machine, user or project. `ctxmage telemetry reset-id` makes a new one."
+    },
+    "events": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/checkin"
+          },
+          {
+            "$ref": "#/$defs/restore"
+          },
+          {
+            "$ref": "#/$defs/project"
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "day": {
+      "type": "string",
+      "pattern": "^20[0-9]{2}-[01][0-9]-[0-3][0-9]$",
+      "description": "UTC date only, never a time of day"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 100000000000
+    },
+    "usd": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1000000
+    },
+    "size": {
+      "enum": [
+        "0",
+        "1-9",
+        "10-99",
+        "100-999",
+        "1k-10k",
+        "10k+"
+      ],
+      "description": "rough size, never the exact number"
+    },
+    "tokens_band": {
+      "enum": [
+        "<20k",
+        "20-60k",
+        "60-120k",
+        "120-250k",
+        "250-500k",
+        "500k-1M",
+        "1M+"
+      ]
+    },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "agent",
+        "builder",
+        "backend",
+        "plan",
+        "model_family"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([.-][0-9A-Za-z.]+)?$",
+          "maxLength": 32
+        },
+        "agent": {
+          "enum": [
+            "claude",
+            "codex"
+          ]
+        },
+        "builder": {
+          "enum": [
+            "heuristic",
+            "llm",
+            "off"
+          ]
+        },
+        "backend": {
+          "enum": [
+            "local",
+            "graphctx",
+            "other"
+          ]
+        },
+        "plan": {
+          "enum": [
+            "subscription",
+            "api",
+            "unknown"
+          ]
+        },
+        "model_family": {
+          "enum": [
+            "fable",
+            "opus",
+            "sonnet",
+            "haiku",
+            "gpt",
+            "gemini",
+            "other"
+          ],
+          "description": "of the main agent's model, not its exact name"
+        }
+      }
+    },
+    "checkin": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One per day the install was used, so active installs are countable even on days without a restore.",
+      "required": [
+        "type",
+        "day",
+        "setup",
+        "os",
+        "sessions",
+        "restores",
+        "recalls"
+      ],
+      "properties": {
+        "type": {
+          "const": "checkin"
+        },
+        "day": {
+          "$ref": "#/$defs/day"
+        },
+        "setup": {
+          "$ref": "#/$defs/setup"
+        },
+        "os": {
+          "enum": [
+            "macos",
+            "linux",
+            "windows",
+            "other"
+          ]
+        },
+        "sessions": {
+          "$ref": "#/$defs/count",
+          "description": "agent sessions that ran a ctxmage hook that day"
+        },
+        "restores": {
+          "$ref": "#/$defs/count"
+        },
+        "recalls": {
+          "$ref": "#/$defs/count"
+        },
+        "projects": {
+          "$ref": "#/$defs/size",
+          "description": "how many projects used ctxmage that day, roughly"
+        },
+        "detail": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "detailed level only",
+          "properties": {
+            "project_keys": {
+              "type": "array",
+              "maxItems": 100,
+              "items": {
+                "$ref": "#/$defs/key"
+              },
+              "description": "which projects were used that day, so active projects are countable"
+            }
+          }
+        }
+      }
+    },
+    "restore": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "One per restore, sent once it is finished: the next restore happened, or a day passed without calls. Figures are those `ctxmage savings` shows for it.",
+      "required": [
+        "type",
+        "id",
+        "day",
+        "setup",
+        "mode",
+        "calls_after",
+        "tokens_with",
+        "tokens_without",
+        "usd_with",
+        "usd_without",
+        "nth_in_session"
+      ],
+      "properties": {
+        "type": {
+          "const": "restore"
+        },
+        "id": {
+          "$ref": "#/$defs/uuid",
+          "description": "random per restore, so a resend is not counted twice"
+        },
+        "day": {
+          "$ref": "#/$defs/day"
+        },
+        "setup": {
+          "$ref": "#/$defs/setup"
+        },
+        "mode": {
+          "enum": [
+            "clear",
+            "compact"
+          ],
+          "description": "reset + /clear, or the built-in compact"
+        },
+        "context_dropped": {
+          "$ref": "#/$defs/tokens_band",
+          "description": "history the restore replaced"
+        },
+        "restored_tokens": {
+          "$ref": "#/$defs/count",
+          "description": "size of the map context put back"
+        },
+        "map_nodes": {
+          "$ref": "#/$defs/size"
+        },
+        "calls_after": {
+          "$ref": "#/$defs/count"
+        },
+        "cold_calls": {
+          "$ref": "#/$defs/count"
+        },
+        "compactions_avoided": {
+          "$ref": "#/$defs/count"
+        },
+        "tokens_with": {
+          "$ref": "#/$defs/count"
+        },
+        "tokens_without": {
+          "$ref": "#/$defs/count"
+        },
+        "usd_with": {
+          "$ref": "#/$defs/usd",
+          "description": "all-in at API prices: calls + map building + compaction"
+        },
+        "usd_without": {
+          "$ref": "#/$defs/usd"
+        },
+        "usd_map": {
+          "$ref": "#/$defs/usd"
+        },
+        "usd_compact": {
+          "$ref": "#/$defs/usd"
+        },
+        "recalls_after": {
+          "$ref": "#/$defs/count",
+          "description": "recalls before the next restore"
+        },
+        "recalls_first_10_calls": {
+          "$ref": "#/$defs/count",
+          "description": "recalls in the first 10 calls after it: a sign the restore missed something"
+        },
+        "nth_in_session": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "description": "1 for the session's first restore, 2 for the next, ... (shows whether restores get worse as history grows)"
+        },
+        "detail": {
+          "$ref": "#/$defs/restore_detail"
+        }
+      }
+    },
+    "key": {
+      "$ref": "#/$defs/uuid",
+      "description": "random, made by ctxmage and kept in ~/.config/ctxmage/ (never in the project folder); not derived from any path or session id"
+    },
+    "kind_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "goal": {
+          "$ref": "#/$defs/count"
+        },
+        "topic": {
+          "$ref": "#/$defs/count"
+        },
+        "task": {
+          "$ref": "#/$defs/count"
+        },
+        "decision": {
+          "$ref": "#/$defs/count"
+        },
+        "finding": {
+          "$ref": "#/$defs/count"
+        },
+        "question": {
+          "$ref": "#/$defs/count"
+        },
+        "file": {
+          "$ref": "#/$defs/count"
+        },
+        "other": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "age_counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "how old the picked nodes were",
+      "properties": {
+        "this_session": {
+          "$ref": "#/$defs/count"
+        },
+        "under_1d": {
+          "$ref": "#/$defs/count"
+        },
+        "1_7d": {
+          "$ref": "#/$defs/count"
+        },
+        "over_7d": {
+          "$ref": "#/$defs/count"
+        }
+      }
+    },
+    "band": {
+      "enum": [
+        "0-10%",
+        "10-25%",
+        "25-50%",
+        "50-75%",
+        "75-100%"
+      ]
+    },
+    "restore_detail": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "detailed level only",
+      "required": [
+        "session_key",
+        "project_key"
+      ],
+      "properties": {
+        "session_key": {
+          "$ref": "#/$defs/key"
+        },
+        "project_key": {
+          "$ref": "#/$defs/key"
+        },
+        "map_nodes": {
+          "$ref": "#/$defs/count",
+          "description": "exact size of the map at the restore"
+        },
+        "map_links": {
+          "$ref": "#/$defs/count"
+        },
+        "picked_by_kind": {
+          "$ref": "#/$defs/kind_counts"
+        },
+        "picked_by_age": {
+          "$ref": "#/$defs/age_counts"
+        },
+        "standing_rules_seen": {
+          "$ref": "#/$defs/count",
+          "description": "'from now on'-style rules in the history the restore replaced"
+        },
+        "standing_rules_carried": {
+          "$ref": "#/$defs/count",
+          "description": "how many of those the restore kept"
+        },
+        "recalls_empty": {
+          "$ref": "#/$defs/count",
+          "description": "recalls after the restore that found nothing"
+        },
+        "recalls_retried": {
+          "$ref": "#/$defs/count",
+          "description": "recalls followed within 3 calls by another recall with different words"
+        },
+        "recall_top_score": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "description": "best match score of each recall, 0-1, rounded to 2 places"
+        }
+      }
+    },
+    "language": {
+      "enum": [
+        "python",
+        "typescript",
+        "javascript",
+        "go",
+        "rust",
+        "java",
+        "kotlin",
+        "swift",
+        "csharp",
+        "cpp",
+        "c",
+        "ruby",
+        "php",
+        "shell",
+        "markup",
+        "other"
+      ]
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "detailed level only: one per project per day it was used",
+      "required": [
+        "type",
+        "day",
+        "project_key"
+      ],
+      "properties": {
+        "type": {
+          "const": "project"
+        },
+        "day": {
+          "$ref": "#/$defs/day"
+        },
+        "project_key": {
+          "$ref": "#/$defs/key"
+        },
+        "map_nodes": {
+          "$ref": "#/$defs/count"
+        },
+        "map_links": {
+          "$ref": "#/$defs/count"
+        },
+        "map_age_days": {
+          "$ref": "#/$defs/count",
+          "description": "days since the map was started"
+        },
+        "sessions": {
+          "$ref": "#/$defs/count"
+        },
+        "restores": {
+          "$ref": "#/$defs/count"
+        },
+        "recalls": {
+          "$ref": "#/$defs/count"
+        },
+        "repo_files": {
+          "$ref": "#/$defs/size",
+          "description": "files tracked by git, roughly"
+        },
+        "languages": {
+          "type": "object",
+          "additionalProperties": false,
+          "maxProperties": 3,
+          "propertyNames": {
+            "$ref": "#/$defs/language"
+          },
+          "patternProperties": {
+            "^.*$": {
+              "$ref": "#/$defs/band"
+            }
+          },
+          "description": "up to 3 main languages, each with its rough share of tracked files"
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "level": {
+        "const": "basic"
+      }
+    }
+  },
+  "then": {
+    "properties": {
+      "events": {
+        "items": {
+          "not": {
+            "anyOf": [
+              {
+                "required": [
+                  "detail"
+                ]
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "project"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

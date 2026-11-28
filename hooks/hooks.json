@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/ctxmage-hook\" Stop", "async": true, "timeout": 120}]}
+    ],
+    "SessionStart": [
+      {"matcher": "clear|compact", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/ctxmage-hook\" SessionStart", "timeout": 30}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/ctxmage-hook\" UserPromptSubmit", "timeout": 10}]}
+    ],
+    "PreCompact": [
+      {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/ctxmage-hook\" PreCompact", "timeout": 120}]}
+    ]
+  }
+}

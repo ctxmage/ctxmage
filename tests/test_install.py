@@ -1,0 +1,128 @@
+"""Installer orchestration and agent configuration, using temporary homes and fake CLIs."""
+import importlib.util
+import json
+from pathlib import Path
+import subprocess
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from ctxmage import agent_setup as setup
+from ctxmage import codex_setup
+
+spec = importlib.util.spec_from_file_location("ctxmage_installer", Path(__file__).parents[1] / "install.py")
+installer = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(installer)
+
+
+@pytest.fixture
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("CTXMAGE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("CTXMAGE_HOME", str(tmp_path / "runtime"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("CTXMAGE_TELEMETRY", "0")
+    monkeypatch.setattr(setup.shutil, "which", lambda name: f"/fake/{name}")
+    return tmp_path
+
+
+def test_installer_dry_run_never_writes_or_runs_commands(isolated, monkeypatch, capsys):
+    monkeypatch.setattr(installer.venv, "EnvBuilder", Mock(side_effect=AssertionError("created environment")))
+    monkeypatch.setattr(installer.subprocess, "run", Mock(side_effect=AssertionError("ran command")))
+    assert installer.main(["--agent", "codex", "--dry-run"]) == 0
+    assert not (isolated / "runtime").exists()
+    assert "ctxmage.cli setup --agent codex" in capsys.readouterr().out
+
+
+def test_installer_uses_isolated_python_and_no_development_extras(isolated, monkeypatch):
+    builder = Mock()
+    monkeypatch.setattr(installer.venv, "EnvBuilder", lambda **kw: builder)
+    calls = []
+    monkeypatch.setattr(installer.subprocess, "run", lambda command, **kw: calls.append((command, kw)))
+    monkeypatch.setenv("PYTHONPATH", "unrelated-package-directory")
+    assert installer.main(["--agent", "codex"]) == 0
+    builder.create.assert_called_once_with(isolated / "runtime/venv")
+    assert len(calls) == 2
+    assert calls[0][0][1:5] == ["-m", "pip", "install", "--upgrade"]
+    assert calls[1][0][1:] == ["-m", "ctxmage.cli", "setup", "--agent", "codex"]
+    assert "[dev]" not in calls[0][0][-1]
+    assert "PYTHONPATH" not in calls[1][1]["env"]
+
+
+def test_missing_claude_fails_before_any_installation(isolated, monkeypatch):
+    monkeypatch.setattr(installer.shutil, "which", lambda name: None)
+    with pytest.raises(SystemExit):
+        installer.main(["--agent", "both"])
+    assert not (isolated / "runtime").exists()
+
+
+def test_install_failure_does_not_configure_agents(isolated, monkeypatch):
+    monkeypatch.setattr(installer.venv, "EnvBuilder", lambda **kw: Mock())
+    run = Mock(side_effect=subprocess.CalledProcessError(1, ["pip"]))
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    assert installer.main(["--agent", "codex"]) == 1
+    assert run.call_count == 1
+
+
+def test_codex_setup_snapshots_original_config_and_absence(isolated):
+    hooks = isolated / "codex/hooks.json"
+    hooks.parent.mkdir()
+    original = '{"hooks":{"Stop":[{"hooks":[{"command":"my-linter"}]}]}}\n'
+    hooks.write_text(original, encoding="utf-8")
+    assert setup.setup("codex") == 0
+    assert setup.setup("codex") == 0
+    manifests = sorted((isolated / "config/setup-backups").glob("*/manifest.json"))
+    assert len(manifests) == 2
+    # Find the snapshot taken before the first installation, irrespective of UUID order.
+    records = [(path, json.loads(path.read_text())) for path in manifests]
+    first_path, first = next((path, data) for path, data in records if not data["files"][1]["existed"])
+    assert (first_path.parent / first["files"][0]["backup"]).read_text() == original
+    assert first["files"][2]["existed"] is False
+    active = json.loads(hooks.read_text())["hooks"]
+    assert len(active["Stop"]) == 2
+    assert active["Stop"][0]["hooks"][0]["command"] == "my-linter"
+
+
+def test_claude_setup_preserves_permissions_and_skips_registered_marketplace(isolated, monkeypatch):
+    settings = isolated / "claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"permissions": {"allow": ["Read(*)"]}, "other": True}))
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(stdout='[{"name":"ctxmage"}]')
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    assert setup.setup("claude") == 0
+    assert setup.setup("claude") == 0
+    result = json.loads(settings.read_text())
+    assert result["permissions"]["allow"] == ["Read(*)", "Bash(ctxmage:*)"]
+    assert result["other"] is True
+    assert not any("add" in command for command in calls)
+    assert any(command[1:4] == ["plugin", "install", "ctxmage@ctxmage"] for command in calls)
+
+
+def test_both_runs_each_agent_and_remove_keeps_maps(isolated, monkeypatch):
+    claude = Mock()
+    codex = Mock(return_value=0)
+    monkeypatch.setattr(setup, "_claude", claude)
+    monkeypatch.setattr(codex_setup, "setup", codex)
+    assert setup.setup("both", remove=True) == 0
+    claude.assert_called_once_with(True)
+    codex.assert_called_once_with(remove=True)
+
+
+def test_invalid_claude_marketplace_output_returns_failure_with_backup(isolated, monkeypatch):
+    monkeypatch.setattr(setup.subprocess, "run", lambda *args, **kw: SimpleNamespace(stdout="{}"))
+    assert setup.setup("claude") == 1
+    assert list((isolated / "config/setup-backups").glob("*/manifest.json"))
+
+
+def test_setup_cli_dispatches_without_opening_project_store(monkeypatch):
+    from ctxmage import cli
+    configured = Mock(return_value=0)
+    monkeypatch.setattr(setup, "setup", configured)
+    monkeypatch.setattr(cli.engine, "open_store", Mock(side_effect=AssertionError("opened map")))
+    assert cli.main(["setup", "--agent", "codex"]) == 0
+    configured.assert_called_once_with("codex", remove=False)

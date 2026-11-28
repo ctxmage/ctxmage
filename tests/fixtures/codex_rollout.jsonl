@@ -1,0 +1,19 @@
+{"timestamp": "t", "type": "session_meta", "payload": {"id": "s1", "cwd": "/repo"}}
+{"timestamp": "t", "type": "turn_context", "payload": {"model": "gpt-6.2-sol", "cwd": "/repo"}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "You are Codex"}]}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n<cwd>/repo</cwd>\n</environment_context>"}]}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "message", "id": "u1", "role": "user", "content": [{"type": "input_text", "text": "# Context from my IDE setup:\n\n## Active file: a.py\n\n## My request for Codex:\nFix the failing parser test"}]}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "message", "id": "a1", "role": "assistant", "content": [{"type": "output_text", "text": "I'll look at the parser first."}]}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "arguments": "{\"cmd\": \"sed -n '1,80p' parser.py\"}", "call_id": "c1"}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c1", "output": "Chunk ID: x\nProcess exited with code 0\nOutput:\ndef parse(): pass\n"}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "function_call", "name": "exec_command", "arguments": "{\"cmd\": \"pytest -q\"}", "call_id": "c2"}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "c2", "output": "Chunk ID: y\nProcess exited with code 1\nOutput:\nFAILED test_parse - KeyError: 'id'\n"}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "c3", "input": "*** Begin Patch\n*** Update File: parser.py\n@@\n-def parse(): pass\n+def parse(d): return d.get('id')\n*** End Patch"}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c3", "output": "Success."}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "c4", "input": "text(await tools.exec_command({cmd:\"pytest -q\"}))\n"}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c4", "output": [{"type": "input_text", "text": "Script completed\n"}, {"type": "input_text", "text": "{\"exit_code\": 0, \"output\": \"3 passed\\n\"}"}]}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch", "call_id": "c5", "input": "*** Begin Patch\n*** Add File: NOTES.md\n+Parser now uses d.get('id'); KeyError fixed.\n*** End Patch"}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "message", "id": "a2", "role": "assistant", "content": [{"type": "output_text", "text": "Fixed: parse() now reads the id with .get."}]}}
+{"timestamp": "t", "type": "token_usage_record", "payload": {"response_id": "r1", "usage": {"input_tokens": 30000, "cached_input_tokens": 20000, "output_tokens": 50}}}
+{"timestamp": "t", "type": "token_usage_record", "payload": {"response_id": "r2", "usage": {"input_tokens": 32000, "cached_input_tokens": 30000, "output_tokens": 40}}}
+{"timestamp": "2026-11-20T10:00:00Z", "type": "response_item", "payload": {"type": "message", "id": "u2", "role": "user", "content": [{"type": "input_text", "text": "thanks, now add a docstring"}]}}

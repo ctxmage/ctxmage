@@ -1,0 +1,4 @@
+# Shell scripts must keep LF endings, including on Windows with core.autocrlf=true.
+*.sh text eol=lf
+/bin/ctxmage text eol=lf
+/bin/ctxmage-hook text eol=lf

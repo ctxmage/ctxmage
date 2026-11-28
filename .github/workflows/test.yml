@@ -1,0 +1,39 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Tests
+        run: python -m pytest -q
+      - name: Launchers (Git Bash on Windows)
+        shell: bash
+        run: |
+          set -e
+          export CTXMAGE_HOME="$RUNNER_TEMP/ctxmage-home" CTXMAGE_PYTHON="$(command -v python)"
+          P="$RUNNER_TEMP/proj"; mkdir -p "$P"
+          bin/ctxmage --project "$P" show
+          python -c 'import json, sys; from pathlib import Path; p = Path(sys.argv[1]); print(json.dumps({"cwd": str(p), "session_id": "S", "transcript_path": str(p / "t.jsonl")}))' "$P" | bin/ctxmage-hook UserPromptSubmit
+          test -f "$P/.ctxmage/last_session.json"
+          python bin/ctxmage.py --project "$P" show
+          HOME="$RUNNER_TEMP/home" USERPROFILE="$RUNNER_TEMP/home" CODEX_HOME="$RUNNER_TEMP/home/.codex" python bin/ctxmage.py setup --agent codex
+          cat "$RUNNER_TEMP/home/.codex/hooks.json"

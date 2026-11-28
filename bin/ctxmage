@@ -1,0 +1,10 @@
+#!/bin/sh
+# ctxmage CLI launcher (see ctxmage-env.sh for which Python runs it).
+# Without a POSIX shell (PowerShell, cmd), run `python bin/ctxmage.py` instead.
+ROOT="$(cd "$(dirname "$(readlink -f "$0" 2>/dev/null || echo "$0")")/.." && pwd)"
+. "$ROOT/bin/ctxmage-env.sh"
+if [ -z "$PY" ]; then
+  echo "ctxmage needs Python 3.11 or newer. Install one, or set CTXMAGE_PYTHON to its path." >&2
+  exit 1
+fi
+exec "$PY" -m ctxmage.cli "$@"

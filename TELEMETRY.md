@@ -1,0 +1,55 @@
+# Usage reports
+
+ctxmage sends a small anonymous report about how much it saves, so we can make the savings bigger: which reset sizes save most, where restores miss something, and how the free and paid backends compare. It never sends anything about your code, your conversations or your map.
+
+It is on by default. To turn it off, use any of these:
+
+```
+ctxmage telemetry off
+CTXMAGE_TELEMETRY=0
+DO_NOT_TRACK=1
+```
+
+`ctxmage telemetry show` prints exactly what the next report holds. Every report that was sent is kept in `~/.config/ctxmage/telemetry-sent.jsonl`, so you can check it afterwards too.
+
+## When reports start
+
+Nothing is sent until ctxmage has shown you the notice once, at setup (`ctxmage setup --agent codex`) or in `/ctxmage:map-stats` or `/ctxmage:map-savings`, or until a week has passed since first use. Reports are never sent from CI.
+
+`ctxmage telemetry` on its own says whether reports are on and when the last one went out.
+
+After that, ctxmage sends at most one report a day, in the background from the hook that already runs at the end of each turn. It has a 2-second limit and is dropped if it fails, so it never slows you down and never retries.
+
+## What is sent
+
+The full list is [telemetry/schema.json](telemetry/schema.json). The server rejects any field that isn't in it.
+
+- **A random install ID.** It is made on first run, and nothing about your machine, account or project goes into it. `ctxmage telemetry reset-id` replaces it.
+- **Environment Setup:** ctxmage version, agent (Claude Code or Codex), builder, backend, plan type (subscription, API or unknown), OS family, and the main model's family (for example "opus", not the exact model).
+- **A daily check-in** for each day ctxmage was used: the date (no time of day) and counts of sessions, restores and recalls.
+- **One record per restore,** once it is finished. It holds the figures `ctxmage savings` shows for that restore: which restore it was in its session (first, second, ...), calls after it, tokens and API-price cost with and without ctxmage, map-building and compaction cost, compactions avoided, and cold-cache calls. It also holds the rough size of the history replaced and of the map (in bands, not exact numbers), and how many recalls followed.
+
+## Detailed reports (opt-in)
+
+If you want to help more, `ctxmage telemetry detailed` adds a little more to each report. It is off unless you turn it on, and `ctxmage telemetry basic` turns it off again. It is still numbers and categories only:
+
+- **Random session and project keys.** They let us follow how savings and restores change over a long session, and as a project's map grows over weeks. They are made by ctxmage and kept in `~/.config/ctxmage/`, never in the project folder, so a committed folder can't link teammates. They are not derived from paths or session IDs, so they can't be traced back to your files.
+- **The map's exact size** at each restore, and for each project each day: node and link counts, and how many days old the map is.
+- **What each restore picked:** how many nodes of each kind (task, decision, finding, ...) and of each age, and how many of your standing rules ("from now on ...") it kept.
+- **How recalls went:** how many found nothing, and how many were followed straight away by another recall in different words. Never the words you searched for.
+- **Project traits in bands:** roughly how many files git tracks, and up to three main languages with their rough share of the files.
+
+In `ctxmage telemetry show`, the detailed fields are the `detail` objects and the `project` events. `ctxmage telemetry forget` asks the server to delete everything sent under your install ID, at either level.
+
+## What is never sent
+
+- Your prompts, Claude's or Codex's replies, or any text from the map
+- File names, paths, project or repository names, branch names
+- Session IDs, transcript contents, error messages (the detailed level's session and project keys are random, not these IDs)
+- The words of your recall searches, at any level
+- Your name, email, account, or anything from your login files (ctxmage reads only whether you are on a plan)
+- Location fields, including your time zone, country and IP address, are not included in the report. We may estimate your country from your connection. If we do, we only store country code, not your IP address.
+
+## Where it goes
+
+Reports go over HTTPS to `https://api.brainstorm-map.com/functions/v1/ctxmage-telemetry`, run by the ctxmage authors. It checks each report against the schema and stores the fields above, and nothing else. We use the data only to improve ctxmage and to publish totals, such as overall savings across all users. We never sell or share individual records.

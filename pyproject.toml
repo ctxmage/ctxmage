@@ -1,0 +1,30 @@
+[project]
+name = "ctxmage"
+version = "0.1.0"
+description = "A live context map of Claude Code and Codex sessions, used to restore small contexts and save tokens"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+dependencies = []   # the shell and the local backend need only the standard library
+
+[project.optional-dependencies]
+# Add-ons are separate packages that register in the "ctxmage.backends" and "ctxmage.builders"
+# entry-point groups (see src/ctxmage/backends/__init__.py and src/ctxmage/builders/__init__.py).
+dev = ["pytest>=8", "jsonschema>=4"]   # jsonschema: tests check reports against telemetry/schema.json
+
+[project.scripts]
+ctxmage = "ctxmage.cli:main"
+ctxmage-hook = "ctxmage.hooks:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ctxmage = ["pricing.json", "codex_skill.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
