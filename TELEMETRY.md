@@ -1,6 +1,6 @@
 # Usage reports
 
-ctxmage sends a small anonymous report about how much it saves, so we can make the savings bigger: which reset sizes save most, where restores miss something, and how the free and paid backends compare. It never sends anything about your code, your conversations or your map.
+ctxmage sends a small anonymous report about how much it saves, so we can make the savings bigger: which reset sizes save most, where restores miss something, and how the different backends compare. It never sends anything about your code, your conversations or your map.
 
 It is on by default. To turn it off, use any of these:
 

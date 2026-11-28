@@ -1,7 +1,7 @@
 {
   "_notes": "USD per 1M tokens. Anthropic rates from Anthropic's published model table (cached 2026-10-06); cache_write is the 5-minute TTL rate (1.25x input). Codex model rates are Standard short-context API rates verified 2026-11-23 at https://developers.openai.com/api/docs/pricing and the linked model pages. The cache_write field uses the 30-minute rate where published. Edit freely; every run copies the pricing it used into its config snapshot.",
   "anthropic:claude-opus-5-5":   {"input": 4.00, "output": 20.00, "cache_read": 0.20, "cache_write": 5.00},
-  "anthropic:claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_read": 0.20, "cache_write": 2.50},
+  "anthropic:claude-sonnet-5-5": {"input": 2.00, "output": 10.00, "cache_read": 0.10, "cache_write": 2.50},
   "anthropic:claude-haiku-5-5":  {"input": 0.10, "output": 0.50,  "cache_read": 0.01, "cache_write": 0.125,
                                   "_note": "rates for prompts up to 100K tokens"},
   "openai:gpt-6.2-astra":        {"input": 8.00, "output": 40.00, "cache_read": 0.40, "cache_write": 10.00},

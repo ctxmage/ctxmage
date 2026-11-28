@@ -15,6 +15,7 @@ a committed project can't carry an install's ID or keys.
 """
 from __future__ import annotations
 
+import calendar
 import json
 import os
 import re
@@ -206,8 +207,11 @@ def _key(state: dict, table: str, name: str) -> str:
 
 
 def _epoch(ts: str) -> float | None:
+    """Seconds since the epoch for a transcript timestamp, which is UTC."""
     try:
-        return time.mktime(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone
+        # timegm reads the struct as UTC. mktime would read it as local time and shift it by an
+        # hour while daylight saving is in effect.
+        return float(calendar.timegm(time.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S")))
     except (ValueError, TypeError):
         return None
 

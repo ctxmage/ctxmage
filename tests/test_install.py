@@ -148,6 +148,33 @@ def test_claude_preserves_explicit_exit_budget(isolated, monkeypatch):
     assert json.loads(settings.read_text())["env"]["CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS"] == "9000"
 
 
+def test_claude_remove_undoes_only_what_setup_added(isolated, monkeypatch):
+    settings = isolated / "claude/settings.json"
+    settings.parent.mkdir()
+    original = {"permissions": {"allow": ["Read(*)"]}, "other": True}
+    settings.write_text(json.dumps(original))
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(stdout='[{"name":"ctxmage"}]')
+    monkeypatch.setattr(setup.subprocess, "run", run)
+    monkeypatch.delenv("CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS", raising=False)
+    assert setup.setup("claude") == 0
+    assert setup.setup("claude", remove=True) == 0
+    assert json.loads(settings.read_text()) == original
+    assert any(command[1:4] == ["plugin", "uninstall", "ctxmage@ctxmage"] for command in calls)
+
+
+def test_claude_remove_drops_emptied_sections_and_keeps_user_budget(isolated, monkeypatch):
+    settings = isolated / "claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"permissions": {"allow": ["Bash(ctxmage:*)"]},
+                                    "env": {"CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS": "9000"}}))
+    monkeypatch.setattr(setup.subprocess, "run", lambda *args, **kw: SimpleNamespace(stdout="[]"))
+    assert setup.setup("claude", remove=True) == 0
+    assert json.loads(settings.read_text()) == {"env": {"CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS": "9000"}}
+
+
 def test_both_runs_each_agent_and_remove_keeps_maps(isolated, monkeypatch):
     claude = Mock()
     codex = Mock(return_value=0)

@@ -228,6 +228,10 @@ def smoke(root: Path, agent: str):
     if "codex" in agents:
         assert json.loads(codex_hooks.read_text()) == {"hooks": {"Stop": [unrelated]}}
         assert not (Path(env["HOME"]) / ".agents/skills/ctxmage/SKILL.md").exists()
+    if "claude" in agents:
+        # Removal undoes exactly what setup added to settings.json.
+        assert json.loads(settings.read_text()) == {"permissions": {"allow": ["Read(*)"]}, "unrelated": 17}
+        assert not (Path(env["CLAUDE_CONFIG_DIR"]) / "fake-installed").exists()
     for name in agents:
         assert (root / (name + " project \u00e9") / ".ctxmage/map.json").exists()
     assert not list(Path(env["CTXMAGE_CONFIG_DIR"]).glob("telemetry-sent*"))

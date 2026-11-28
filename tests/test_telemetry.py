@@ -196,3 +196,17 @@ def test_bands_and_descriptors():
     assert T.tokens_band(119_999) == "60-120k" and T.tokens_band(2_000_000) == "1M+"
     assert T.model_family("claude-opus-5-5") == "opus" and T.model_family("o3-mini") == "gpt"
     assert T.model_family("gpt-5.2-codex") == "gpt" and T.model_family("llama") == "other"
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset to switch the local zone")
+@pytest.mark.parametrize("zone", ["UTC", "America/New_York", "Europe/London", "Asia/Jerusalem"])
+def test_transcript_timestamps_are_read_as_utc_in_every_zone_and_season(monkeypatch, zone):
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    try:
+        assert T._epoch("2026-07-01T12:00:00.000Z") == 1782907200.0   # summer: daylight saving
+        assert T._epoch("2026-01-15T12:00:00Z") == 1768478400.0       # winter
+        assert T._epoch("not a timestamp") is None
+    finally:
+        monkeypatch.undo()
+        time.tzset()
