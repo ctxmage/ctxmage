@@ -89,3 +89,25 @@ def test_split_rollout_preserves_late_evidence_and_tool_context(tmp_path):
     assert len(tasks) == 1
     assert "Fixed: parse()" in tasks[0].details
     assert engine.build(store, cfg, "codex", str(path))["turns"] == 0
+
+
+def test_session_end_builds_when_background_stop_never_ran(tmp_path, monkeypatch):
+    from ctxmage import engine
+    from ctxmage.config import Config
+    from ctxmage.store import Store
+
+    store = Store(tmp_path)
+    inp = {"cwd": str(tmp_path), "session_id": "exec-session", "transcript_path": str(FIX)}
+    cfg = Config(build_min_tokens=0)
+    def no_delay(_):
+        raise AssertionError("SessionEnd must not spend its short deadline sleeping")
+    monkeypatch.setattr(hooks.time, "sleep", no_delay)
+    hooks.on_user_prompt(inp, store, cfg)
+    hooks.on_session_end(inp, store, cfg)
+    assert len(store.load_map().nodes) > 1
+    assert "Fixed: parse()" in store.p("segments.jsonl").read_text(encoding="utf-8")
+    assert engine.session_stats(store, cfg, "exec-session", str(FIX))["calls"] == 2
+    assert any(r["event"] == "SessionEnd" and r["turns"] > 0 for r in store.read_jsonl("hook.log"))
+    before = store.p("map.json").read_bytes()
+    hooks.on_session_end(inp, store, cfg)
+    assert store.p("map.json").read_bytes() == before

@@ -92,7 +92,7 @@ The comparison assumes the same work would have been done either way. It says no
 
 ## Usage reports
 
-ctxmage sends an anonymous report once a day of how much it saved, so we can make the savings bigger. It holds numbers and categories only: never your code, prompts, file names or map. Nothing is sent until you've seen the notice once (in the stats or savings output, or at Codex setup), or a week after first use, and never from CI.
+ctxmage sends an anonymous report once a day of how much it saved, so we can make the savings bigger. It holds numbers and categories only: never your code, prompts, file names or map.
 
 ```bash
 ctxmage telemetry show
@@ -130,6 +130,11 @@ git clone https://github.com/ctxmage/ctxmage && cd ctxmage && ./scripts/setup.sh
 This makes a `.venv` with the test tools (`.venv/bin/pytest -q`). To try your clone in Claude Code for one session, run `claude --plugin-dir "$PWD"`.
 
 Extensions can register builders and retrieval backends. Their interfaces are documented in `src/ctxmage/builders/__init__.py` and `src/ctxmage/backends/__init__.py`.
+
+For isolated installation smoke tests and real Claude Code/Codex session checks,
+see [TESTING.md](TESTING.md). PR CI tests real installation with simulated agent
+events on Windows, macOS and Linux; the separate live acceptance workflow uses
+dedicated test credentials and runs only when requested.
 
 ## Licence
 

@@ -22,12 +22,14 @@ from pathlib import Path
 
 EVENTS = {
     "Stop": {"async": True, "timeout": 120},
+    # Codex cancels unfinished background hooks on exit; flush the final turn.
+    "SessionEnd": {"timeout": 3},
     "SessionStart": {"matcher": "startup|clear|compact", "timeout": 30, "additionalContextLimit": 12000},
     "UserPromptSubmit": {"timeout": 30, "additionalContextLimit": 12000},
     "PreCompact": {"timeout": 120},
     "PostCompact": {"timeout": 10},
 }
-OURS = ("ctxmage-hook", "ctxmage.hooks", "ctxmage.py hook", 'ctxmage.py" hook')
+OURS = ("ctxmage-hook", "ctxmage.hooks", "ctxmage.py hook", 'ctxmage.py" hook', "ctxmage.py' 'hook'")
 WINDOWS = os.name == "nt"
 
 
@@ -72,9 +74,15 @@ def _python() -> str:
 
 
 def hook_command(event: str, root: Path | None) -> str:
+    if WINDOWS:
+        args = ([_python(), str(root / "bin" / "ctxmage.py"), "hook", event, "codex"] if root is not None
+                else [_python(), "-m", "ctxmage.hooks", event, "codex"])
+        # Codex's Windows hook executor fails on a leading quoted executable path.
+        # An explicit shell with a PowerShell call operator also handles spaces and
+        # apostrophes in Python/plugin paths. -NoProfile keeps user profiles out.
+        expression = "& " + " ".join("'" + str(arg).replace("'", "''") + "'" for arg in args)
+        return 'powershell.exe -NoProfile -NonInteractive -Command "' + expression + '"'
     if root is not None:
-        if WINDOWS:
-            return f"{_arg(_python())} {_arg(root / 'bin' / 'ctxmage.py')} hook {event} codex"
         return f"{_arg((root / 'bin' / 'ctxmage-hook').as_posix())} {event} codex"
     return f"{_arg(_python())} -m ctxmage.hooks {event} codex"
 

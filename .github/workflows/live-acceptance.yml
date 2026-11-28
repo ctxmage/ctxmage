@@ -1,0 +1,47 @@
+name: Live agent acceptance
+
+# Explicit opt-in: real agent calls cost money. Never expose secrets to fork PRs.
+on:
+  workflow_dispatch:
+    inputs:
+      codex_version:
+        description: Codex npm version to test (use an exact version for release evidence)
+        default: latest
+        required: true
+      claude_version:
+        description: Claude Code npm version to test (use an exact version for release evidence)
+        default: latest
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        agent: [codex, claude]
+    runs-on: ${{ matrix.os }}
+    env:
+      CODEX_VERSION: ${{ inputs.codex_version }}
+      CLAUDE_VERSION: ${{ inputs.claude_version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install agent CLIs on disposable runner
+        shell: bash
+        run: |
+          npm install -g "@openai/codex@$CODEX_VERSION" "@anthropic-ai/claude-code@$CLAUDE_VERSION"
+      - name: Real agent session, map and stats
+        env:
+          CTXMAGE_TEST_OPENAI_API_KEY: ${{ secrets.CTXMAGE_TEST_OPENAI_API_KEY }}
+          CTXMAGE_TEST_ANTHROPIC_API_KEY: ${{ secrets.CTXMAGE_TEST_ANTHROPIC_API_KEY }}
+        run: python scripts/live_acceptance.py --agent ${{ matrix.agent }} --disposable-machine

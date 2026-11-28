@@ -64,12 +64,17 @@ def _claude(remove: bool) -> None:
     subprocess.run([executable, "plugin", "install", "ctxmage@ctxmage", "--scope", "user"], check=True)
     settings = _claude_home() / "settings.json"
     data = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
+    # Plugin-provided timeouts cannot raise Claude's 1.5s overall exit budget.
+    # Allow shell/Python startup and the final local flush, preserving user overrides.
+    budget_key = "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS"
+    if budget_key not in os.environ:
+        data.setdefault("env", {}).setdefault(budget_key, "5000")
     allow = data.setdefault("permissions", {}).setdefault("allow", [])
     rule = "Bash(ctxmage:*)"
     if rule not in allow:
         allow.append(rule)
-        settings.parent.mkdir(parents=True, exist_ok=True)
-        settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     print("ctxmage: Claude Code configured. Restart Claude Code to load the plugin.")
 
 

@@ -48,10 +48,16 @@ def test_windows_commands(monkeypatch):
     monkeypatch.setattr(C, "WINDOWS", True)
     monkeypatch.setattr(C.sys, "executable", r"C:\Python313\python.exe")
     root = Path("/plug")
-    assert C.hook_command("Stop", root) == rf"C:\Python313\python.exe {root / 'bin' / 'ctxmage.py'} hook Stop codex"
-    assert C.hook_command("Stop", None) == r"C:\Python313\python.exe -m ctxmage.hooks Stop codex"
+    assert C.hook_command("Stop", root) == (
+        'powershell.exe -NoProfile -NonInteractive -Command "& '
+        + rf"'C:\Python313\python.exe' '{root / 'bin' / 'ctxmage.py'}' 'hook' 'Stop' 'codex'" + '"')
+    assert C.hook_command("Stop", None) == (
+        'powershell.exe -NoProfile -NonInteractive -Command "& '
+        + r"'C:\Python313\python.exe' '-m' 'ctxmage.hooks' 'Stop' 'codex'" + '"')
     monkeypatch.setattr(C.sys, "executable", r"C:\Program Files\Python\python.exe")
-    assert C.hook_command("Stop", None).startswith('"C:\\Program Files\\Python\\python.exe" -m')
+    assert "& 'C:\\Program Files\\Python\\python.exe' '-m'" in C.hook_command("Stop", None)
+    monkeypatch.setattr(C.sys, "executable", r"C:\O'Brien\Python Space\python.exe")
+    assert "'C:\\O''Brien\\Python Space\\python.exe'" in C.hook_command("Stop", None)
     assert "PowerShell" in C._howto("& python x.py")
 
 

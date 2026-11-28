@@ -37,3 +37,21 @@ jobs:
           python bin/ctxmage.py --project "$P" show
           HOME="$RUNNER_TEMP/home" USERPROFILE="$RUNNER_TEMP/home" CODEX_HOME="$RUNNER_TEMP/home/.codex" python bin/ctxmage.py setup --agent codex
           cat "$RUNNER_TEMP/home/.codex/hooks.json"
+
+  install-smoke:
+    name: Install ${{ matrix.agent }} / ${{ matrix.os }} / Python ${{ matrix.python }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+        python: ["3.11", "3.13"]
+        agent: [codex, claude, both]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Real install and simulated session (no model calls)
+        run: python scripts/install_smoke.py --agent ${{ matrix.agent }}

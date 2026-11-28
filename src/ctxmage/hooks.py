@@ -20,16 +20,27 @@ def _out(obj: dict) -> None:
 
 
 def on_stop(inp, store, cfg):
+    _finish_turn(inp, store, cfg, "Stop")
+
+
+def on_session_end(inp, store, cfg):
+    """Flush synchronously before a short agent session exits."""
+    _finish_turn(inp, store, cfg, "SessionEnd")
+
+
+def _finish_turn(inp, store, cfg, event):
     go, convo = engine.should_build(store, cfg, inp["session_id"], inp["transcript_path"])
     if not go:  # short session: no restore will happen, so the map would be pure overhead
-        store.append_jsonl("hook.log", {"at": time.time(), "event": "Stop", "session": inp["session_id"],
+        store.append_jsonl("hook.log", {"at": time.time(), "event": event, "session": inp["session_id"],
                                         "skipped": "below build_min_tokens", "convo_tokens": convo})
     else:
-        time.sleep(1.5)  # the transcript can lag the Stop event by a moment
+        if event == "Stop":
+            time.sleep(1.5)  # the transcript can lag Stop; SessionEnd has a short deadline
         s = engine.build(store, cfg, inp["session_id"], inp["transcript_path"],
                          inp.get("last_assistant_message"), record_session=False)
-        store.append_jsonl("hook.log", {"at": time.time(), "event": "Stop", **s})
-    _telemetry(store, cfg, inp)
+        store.append_jsonl("hook.log", {"at": time.time(), "event": event, **s})
+    if event == "Stop":
+        _telemetry(store, cfg, inp)
 
 
 def _telemetry(store, cfg, inp):
@@ -108,7 +119,7 @@ def on_pre_compact(inp, store, cfg):
                                         "session": inp["session_id"], "trigger": inp.get("trigger")})
 
 
-HANDLERS = {"Stop": on_stop, "SessionStart": on_session_start,
+HANDLERS = {"Stop": on_stop, "SessionEnd": on_session_end, "SessionStart": on_session_start,
             "UserPromptSubmit": on_user_prompt, "PreCompact": on_pre_compact,
             "PostCompact": on_post_compact}
 AGENT = "claude"  # `ctxmage-hook <Event> codex` when registered in ~/.codex/hooks.json

@@ -75,6 +75,31 @@ def test_read_new_is_incremental_and_skips_partial_line(tmp_path):
     assert again == [] and off2 == off
 
 
+def test_claude_session_end_flushes_without_background_stop(tmp_path, monkeypatch):
+    import io
+    import sys
+    from ctxmage import hooks
+
+    path = write_transcript(tmp_path, TRANSCRIPT)
+    monkeypatch.setenv("CTXMAGE_BUILD_MIN_TOKENS", "0")
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(
+        {"cwd": str(tmp_path), "session_id": "claude-exit", "transcript_path": str(path),
+         "hook_event_name": "SessionEnd", "reason": "other"})))
+    assert hooks.main(["SessionEnd", "claude"]) == 0
+    store = Store(tmp_path)
+    assert len(store.load_map().nodes) > 1
+    assert any(r["event"] == "SessionEnd" and r["turns"] > 0 for r in store.read_jsonl("hook.log"))
+
+
+def test_claude_plugin_flushes_synchronously_on_exit():
+    from pathlib import Path
+    manifest = json.loads((Path(__file__).parents[1] / "hooks/hooks.json").read_text())
+    end = manifest["hooks"]["SessionEnd"][0]["hooks"][0]
+    assert end["command"].endswith(" SessionEnd") and not end.get("async", False)
+    assert end["timeout"] == 5
+    assert manifest["hooks"]["Stop"][0]["hooks"][0]["async"] is True
+
+
 def test_extract_turns_groups_and_strips_noise():
     turns, open_turn = extract_turns(TRANSCRIPT)
     assert len(turns) == 1 and open_turn.user == "Now write tests"

@@ -99,8 +99,18 @@ def test_claude_setup_preserves_permissions_and_skips_registered_marketplace(iso
     result = json.loads(settings.read_text())
     assert result["permissions"]["allow"] == ["Read(*)", "Bash(ctxmage:*)"]
     assert result["other"] is True
+    assert result["env"]["CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS"] == "5000"
     assert not any("add" in command for command in calls)
     assert any(command[1:4] == ["plugin", "install", "ctxmage@ctxmage"] for command in calls)
+
+
+def test_claude_preserves_explicit_exit_budget(isolated, monkeypatch):
+    settings = isolated / "claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"env": {"CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS": "9000"}}))
+    monkeypatch.setattr(setup.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(stdout='[{"name":"ctxmage"}]'))
+    assert setup.setup("claude") == 0
+    assert json.loads(settings.read_text())["env"]["CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS"] == "9000"
 
 
 def test_both_runs_each_agent_and_remove_keeps_maps(isolated, monkeypatch):

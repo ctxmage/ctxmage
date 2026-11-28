@@ -3,6 +3,9 @@
     "Stop": [
       {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/ctxmage-hook\" Stop", "async": true, "timeout": 120}]}
     ],
+    "SessionEnd": [
+      {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/ctxmage-hook\" SessionEnd", "timeout": 5}]}
+    ],
     "SessionStart": [
       {"matcher": "clear|compact", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/ctxmage-hook\" SessionStart", "timeout": 30}]}
     ],
