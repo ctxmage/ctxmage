@@ -19,6 +19,15 @@ def install_home() -> Path:
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "ctxmage"
 
 
+def usable(python: Path) -> bool:
+    """An interrupted or failed install can leave an environment whose Python or pip does not run."""
+    try:
+        check = subprocess.run([str(python), "-m", "pip", "--version"], capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return check.returncode == 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--agent", choices=("claude", "codex", "both"), required=True)
@@ -48,8 +57,10 @@ def main(argv=None) -> int:
             print(subprocess.list2cmdline(command))
         return 0
     try:
-        if not python.exists():
-            venv.EnvBuilder(with_pip=True).create(target)
+        if not (python.exists() and usable(python)):
+            # Symlink the interpreter on POSIX, as `python -m venv` does. A copied interpreter cannot
+            # find a shared libpython on macOS (setup-python, mise, pyenv and uv builds).
+            venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt", clear=target.exists()).create(target)
         env = os.environ.copy()
         # Package imports and child processes must use the isolated installation.
         for key in ("PYTHONPATH", "PYTHONHOME"):

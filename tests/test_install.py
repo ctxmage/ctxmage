@@ -51,6 +51,41 @@ def test_installer_uses_isolated_python_and_no_development_extras(isolated, monk
     assert "PYTHONPATH" not in calls[1][1]["env"]
 
 
+def test_installer_symlinks_interpreter_on_posix(isolated, monkeypatch):
+    # A copied interpreter cannot load a shared libpython on macOS; `python -m venv` symlinks too.
+    options = {}
+    monkeypatch.setattr(installer.venv, "EnvBuilder", lambda **kw: options.update(kw) or Mock())
+    monkeypatch.setattr(installer.subprocess, "run", lambda command, **kw: None)
+    assert installer.main(["--agent", "codex"]) == 0
+    assert options["with_pip"] is True
+    assert options["symlinks"] is (installer.os.name != "nt")
+    assert options["clear"] is False
+
+
+def _existing_python(isolated):
+    python = isolated / "runtime/venv" / ("Scripts/python.exe" if installer.os.name == "nt" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    return python
+
+
+@pytest.mark.parametrize("works, rebuilt", [(True, False), (False, True)])
+def test_installer_reuses_working_environment_and_rebuilds_broken_one(isolated, monkeypatch, works, rebuilt):
+    python = _existing_python(isolated)
+    options = []
+    monkeypatch.setattr(installer.venv, "EnvBuilder", lambda **kw: options.append(kw) or Mock())
+    calls = []
+    def run(command, **kw):
+        calls.append(command)
+        if command[1:] == ["-m", "pip", "--version"]:
+            return SimpleNamespace(returncode=0 if works else 1)
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    assert installer.main(["--agent", "codex"]) == 0
+    assert calls[0] == [str(python), "-m", "pip", "--version"]
+    assert [o["clear"] for o in options] == ([True] if rebuilt else [])
+    assert calls[1][1:5] == ["-m", "pip", "install", "--upgrade"]
+
+
 def test_missing_claude_fails_before_any_installation(isolated, monkeypatch):
     monkeypatch.setattr(installer.shutil, "which", lambda name: None)
     with pytest.raises(SystemExit):
