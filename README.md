@@ -1,6 +1,8 @@
 # ctxmage
 
-ctxmage keeps long Claude Code and Codex sessions cheap. Long conversations carry more history into every model call. ctxmage keeps a running map of the session, and your agent can look up earlier details whenever it needs them. When you compact or start fresh, ctxmage restores a small, relevant context from the map. You keep working with what matters, and every later message sends far fewer tokens. All we ask is you share anonymous savings stats, they’ll help us improve ctxmage, and build a fun anonymous leaderboard for everyone. You can opt out if you don't want to.
+### ctxmage makes long coding agents sessions cheaper. 
+
+Long conversations carry more history into every model call. ctxmage keeps a running map of the session, and your agent can look up earlier details whenever it needs them. When you compact or start fresh, ctxmage restores a small, relevant context from the map. You keep working with what matters, and every later message sends far fewer tokens. All we ask is you share anonymous savings stats, they’ll help us improve ctxmage, and build a fun anonymous leaderboard for everyone. You can opt out if you don't want to.
 
 - **Automatic.** In both Claude Code and Codex, ctxmage updates the map in the background after completed turns and restores relevant context after compaction: current work, open tasks, recent instructions and files involved.
 - **Your rules stick.** ctxmage recognises standing instructions such as "from now on…" or "never…" and gives them priority when restoring context.
