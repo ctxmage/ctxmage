@@ -1,6 +1,6 @@
 # ctxmage
 
-ctxmage keeps long Claude Code and Codex sessions cheap. Long conversations carry more history into every model call. ctxmage keeps a running map of the session, and your agent can look up earlier details whenever it needs them. When you compact or start fresh, ctxmage restores a small, relevant context from the map. You keep working with what matters, and every later message sends far fewer tokens. All we ask is you share anonymous savings stats, they’ll help us improve ctxmage (and build a fun anonymous leaderboard for everyone) you can opt out if you don't want to.
+ctxmage keeps long Claude Code and Codex sessions cheap. Long conversations carry more history into every model call. ctxmage keeps a running map of the session, and your agent can look up earlier details whenever it needs them. When you compact or start fresh, ctxmage restores a small, relevant context from the map. You keep working with what matters, and every later message sends far fewer tokens. All we ask is you share anonymous savings stats, they’ll help us improve ctxmage, and build a fun anonymous leaderboard for everyone. You can opt out if you don't want to.
 
 - **Automatic.** In both Claude Code and Codex, ctxmage updates the map in the background after completed turns and restores relevant context after compaction: current work, open tasks, recent instructions and files involved.
 - **Your rules stick.** ctxmage recognises standing instructions such as "from now on…" or "never…" and gives them priority when restoring context.
@@ -11,6 +11,10 @@ ctxmage keeps long Claude Code and Codex sessions cheap. Long conversations carr
 ## Install
 
 You need Python 3.11 or newer and your coding agent installed. Download [install.py](https://raw.githubusercontent.com/ctxmage/ctxmage/main/install.py), then run it for the agent you use. You can also run it from a downloaded or cloned copy of this repository.
+
+**Installing through an AI agent?**
+
+Give it [this repository](https://github.com/ctxmage/ctxmage) and ask it to install ctxmage for your coding agent.
 
 ### Claude Code
 
@@ -115,7 +119,7 @@ Put settings in `<project>/.ctxmage/config.toml`, or set them as `CTXMAGE_<NAME>
 
 ## Windows
 
-Install Python 3.11+ and [Git for Windows](https://git-scm.com/download/win). Claude Code runs the hooks in Git Bash; without it, the hooks don't run. ctxmage hasn't been tested on Windows yet.
+Install Python 3.11+ and [Git for Windows](https://git-scm.com/download/win). Claude Code runs the hooks in Git Bash; without it, the hooks don't run.
 
 ## Developing
 
