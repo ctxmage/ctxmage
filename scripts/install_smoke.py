@@ -179,7 +179,8 @@ def smoke(root: Path, agent: str):
     print(f"Installing {agent}: {platform.system()} {platform.machine()}", flush=True)
     run(install, env, root)
     location = run([python_in(env), "-c", "import ctxmage; print(ctxmage.__file__)"], env, root).strip()
-    assert Path(location).is_relative_to(Path(env["CTXMAGE_HOME"])), location
+    # Resolve both: on macOS /var is a symlink to /private/var, and framework builds report the real path.
+    assert Path(location).resolve().is_relative_to(Path(env["CTXMAGE_HOME"]).resolve()), location
     agents = ("codex", "claude") if agent == "both" else (agent,)
     snapshots = {}
     for name in agents:
