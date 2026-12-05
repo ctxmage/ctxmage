@@ -66,6 +66,7 @@ To start a fresh conversation instead, run `/ctxmage:map-reset [focus]`, then `/
 | `/ctxmage:map-focus [topic]` | Choose what the next restore centres on (no topic clears it) |
 | `/ctxmage:map-reset [focus]` | Prepare a fresh start, then run `/clear` |
 | `/ctxmage:map-show` | A short summary of the map's shape and open tasks |
+| `/ctxmage:version` | Which edition and version is installed (also `ctxmage version`) |
 
 ### Codex
 
@@ -103,7 +104,7 @@ ctxmage telemetry show
 ctxmage telemetry off
 ```
 
-`CTXMAGE_TELEMETRY=0` or `DO_NOT_TRACK=1` turn it off too. [TELEMETRY.md](TELEMETRY.md) lists every field, and [telemetry/schema.json](telemetry/schema.json) is the exact format the server accepts.
+`ctxmage telemetry send` sends the report now instead of waiting for the daily one. `CTXMAGE_TELEMETRY=0` or `DO_NOT_TRACK=1` turn it off too. [TELEMETRY.md](TELEMETRY.md) lists every field, and [telemetry/schema.json](telemetry/schema.json) is the exact format the server accepts.
 
 ## Settings
 

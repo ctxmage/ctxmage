@@ -210,3 +210,40 @@ def test_transcript_timestamps_are_read_as_utc_in_every_zone_and_season(monkeypa
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+def test_send_now_ignores_the_daily_limit_and_reaches_other_projects(env, tmp_path):
+    """`ctxmage telemetry send` goes out the same day, even before the notice, and picks up a
+    finished restore from a project other than the one it runs in."""
+    _, sent = env
+    store, transcript = _restored_project(tmp_path)
+    now = time.time()
+    T.tick(store, Config(), "NEW-session", transcript, now=now)            # activity only, no notice yet
+    assert not sent
+    other = Store(tmp_path / "elsewhere")
+    msg = T.send_now(other, Config(), now=now + 2 * 86400)
+    assert msg.startswith("sent a report") and len(sent) == 1
+    types = [e["type"] for e in sent[0][1]["events"]]
+    assert "restore" in types and "checkin" in types
+    assert SECRET not in json.dumps(sent[0][1])
+    assert T.send_now(other, Config(), now=now + 2 * 86400 + 60).startswith("nothing to send")
+    assert len(sent) == 1
+
+
+def test_send_now_keeps_the_report_when_the_server_is_down(env, tmp_path, monkeypatch):
+    _, sent = env
+    store, transcript = _restored_project(tmp_path)
+    now = time.time()
+    T.tick(store, Config(), "NEW-session", transcript, now=now)
+    monkeypatch.setattr(T, "post", lambda url, body, timeout=2.0: False)
+    assert T.send_now(store, Config(), now=now + 2 * 86400).startswith("the server could not be reached")
+    monkeypatch.setattr(T, "post", lambda url, body, timeout=2.0: sent.append((url, body)) or True)
+    assert T.send_now(store, Config(), now=now + 2 * 86400 + 60).startswith("sent a report")
+    assert any(e["type"] == "restore" for e in sent[0][1]["events"])
+
+
+def test_send_now_honours_the_off_switch(env, tmp_path, monkeypatch):
+    _, sent = env
+    store, _ = _restored_project(tmp_path)
+    monkeypatch.setenv("DO_NOT_TRACK", "1")
+    assert "off" in T.send_now(store, Config()) and not sent
