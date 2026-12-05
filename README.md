@@ -1,22 +1,72 @@
-# ctxmage
+# ctxmage — Context Mage
 
-### ctxmage makes long coding agents sessions cheaper. 
+### Fewer tokens. More coding. Better context.
 
-Long conversations carry more history into every model call. ctxmage keeps a running map of the session, and your agent can look up earlier details whenever it needs them. When you compact or start fresh, ctxmage restores a small, relevant context from the map. You keep working with what matters, and every later message sends far fewer tokens. All we ask is you share anonymous savings stats, they’ll help us improve ctxmage, and build a fun anonymous leaderboard for everyone. You can opt out if you don't want to.
+**Context Mage (ctxmage)** is an open-source context management layer for AI coding agents. It cuts token use, lowers costs and keeps continuity across long coding sessions.
 
-- **Automatic.** In both Claude Code and Codex, ctxmage updates the map in the background after completed turns and restores relevant context after compaction: current work, open tasks, recent instructions and files involved.
-- **Your rules stick.** ctxmage recognises standing instructions such as "from now on…" or "never…" and gives them priority when restoring context.
-- **Details on demand.** Your agent can run `ctxmage recall` at any point to fetch matching excerpts from earlier work, whenever it needs a detail beyond its current context.
-- **See the saving.** ctxmage calculates savings from recorded token usage. `/ctxmage:map-stats` shows them in dollars, or equivalent plan usage if you're on a subscription.
-- **Local.** No API key and no model calls. The map stays in your project folder. The only thing that leaves your machine is an anonymous daily report of the savings, which you can turn off (see [Usage reports](#usage-reports)).
+Available for **Claude Code and Codex**.
+
+Free. Local. No API keys. No extra LLM calls.
+
+## Why ctxmage?
+
+Ever found yourself:
+
+- Burning through your Claude Code or Codex usage limits?
+- Paying more and more for the same coding session as it grows longer?
+- Losing important context after compaction?
+- Repeating instructions your agent should already know?
+- Starting a fresh session just to escape an overloaded context window?
+
+Your coding agent doesn't need its entire conversation history for every task. It needs the **right context at the right time**.
+
+That's what ctxmage is built for.
+
+## Make every token count
+
+ctxmage keeps a map of your coding sessions as you work: what you asked for, what was done, your standing rules and the files involved.
+
+Instead of carrying an ever-growing conversation into every model call, your agent continues with a smaller, relevant context and looks up earlier details when it needs them.
+
+**Compaction doesn't have to mean forgetting. Starting fresh doesn't have to mean starting over.**
+
+## What you get
+
+| | Benefit |
+|---|---|
+| Lower costs | Less unnecessary token use and lower API costs. |
+| More from your subscription | Make your Claude or ChatGPT usage allowance go further. |
+| Context continuity | Carry what matters across compactions and fresh sessions. |
+| Rules that stick | "From now on…" and "never…" instructions are kept and restored first. |
+| On-demand recall | Your agent can fetch exact details from earlier work when needed. |
+| Measurable savings | See how much ctxmage estimates you've saved. |
+| Cross-agent context | Claude Code and Codex share the same project map. |
+| No extra inference cost | Building and searching the map needs no model calls. |
+
+## Built for developers
+
+- **Automatic by design.** Install it and carry on coding. ctxmage works in the background.
+- **Your agent, your workflow.** No new coding environment, no model switching and no API keys.
+- **Local and private.** Your code, conversations and maps stay on your machine. All we ask is an anonymous daily report of the savings: numbers only, which help us improve ctxmage and build a fun anonymous leaderboard. You can turn it off any time (see [Usage reports](#usage-reports)).
+- **Open source.** Apache 2.0 licensed. Inspect it, extend it and contribute.
+
+## Don't take our word for it. Measure it.
+
+ctxmage has built-in token and cost reporting, so you can see the estimated savings in your own sessions rather than relying on generic benchmarks. `/ctxmage:map-stats` shows them in dollars, or as plan usage if you're on a subscription.
+
+**[Install it](#install). Code as usual. See what you save.**
 
 ## Install
 
-You need Python 3.11 or newer and your coding agent installed. Download [install.py](https://raw.githubusercontent.com/ctxmage/ctxmage/main/install.py), then run it for the agent you use. You can also run it from a downloaded or cloned copy of this repository.
+**Let your agent do it.** Paste this into Claude Code or Codex:
 
-**Installing through an AI agent?**
+```text
+Install ctxmage by following https://raw.githubusercontent.com/ctxmage/ctxmage/main/AGENT_INSTALL.md
+```
 
-Give it [this repository](https://github.com/ctxmage/ctxmage) and ask it to install ctxmage for your coding agent.
+It checks your setup, tells you what it will change, installs once you say yes, and checks the result. At the end you type one command to switch it on. The instructions it follows are in [AGENT_INSTALL.md](AGENT_INSTALL.md).
+
+**To install by hand:** you need Python 3.11 or newer and your coding agent installed. Download [install.py](https://raw.githubusercontent.com/ctxmage/ctxmage/main/install.py), then run it for the agent you use. You can also run it from a downloaded or cloned copy of this repository.
 
 ### Claude Code
 
