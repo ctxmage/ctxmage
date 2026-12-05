@@ -1,4 +1,4 @@
-# ctxmage — Context Mage
+# ctxmage - Context Mage
 
 ### Fewer tokens. More coding. Better context.
 
