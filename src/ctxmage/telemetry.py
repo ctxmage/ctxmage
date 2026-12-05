@@ -424,15 +424,9 @@ def tick(store, cfg, session_id: str, transcript_path: str, now: float | None = 
             store.write_json(PROJECT_STATE, pstate)
             queue = queue[-MAX_EVENTS:]
         result = "queued"
-        url = endpoint()
-        if url and state.get("last_send") != day_of(now) and may_send(state, now):
-            daily, days = daily_events(state, cfg, now)
-            body = report(state, daily + queue)
-            if body:
-                ok = post(url, body)
-                if ok:
-                    with open(state_dir() / "telemetry-sent.jsonl", "a", encoding="utf-8") as f:
-                        f.write(json.dumps({"at": now, "report": body}) + "\n")
+        if endpoint() and state.get("last_send") != day_of(now) and may_send(state, now):
+            ok, n, days = _send(state, cfg, queue, now)
+            if n:
                 result = "sent" if ok else "send failed (dropped)"
                 queue = []                     # sent or dropped: never retried
                 state["sent_days"] = state.get("sent_days", []) + days
@@ -440,6 +434,65 @@ def tick(store, cfg, session_id: str, transcript_path: str, now: float | None = 
         _write("telemetry-queue.json", queue)
         save_state(state)
         return result
+
+
+def _send(state: dict, cfg, queue: list[dict], now: float) -> tuple[bool, int, list[str]]:
+    """Post the finished days plus `queue` as one report: (sent?, events in it, days it covered).
+    A sent report is logged to telemetry-sent.jsonl."""
+    daily, days = daily_events(state, cfg, now)
+    body = report(state, daily + queue)
+    if not body:
+        return False, 0, []
+    ok = post(endpoint(), body)
+    if ok:
+        with open(state_dir() / "telemetry-sent.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"at": now, "report": body}) + "\n")
+    return ok, len(body["events"]), days
+
+
+def send_now(store, cfg, now: float | None = None) -> str:
+    """`ctxmage telemetry send`: collect finished restores from this project and every project
+    used in the last 30 days, then send them with the finished days right away, whatever the
+    daily schedule says. Asking for it counts as having seen the notice. A failed send keeps the
+    queue for the next try (the automatic daily send drops it instead)."""
+    from .engine import open_store
+    now = now or time.time()
+    with _locked():
+        state = load_state()
+        why = off_reason(state)
+        if why:
+            return f"usage reports are off ({why}); nothing was sent"
+        if not endpoint():
+            return "no endpoint is set, so nothing was sent"
+        state["notice_shown"] = state.get("notice_shown") or now
+        queue = _read("telemetry-queue.json", [])
+        projects = {str(store.project): (store, cfg)}
+        for day in _read("telemetry-activity.json", {}).values():
+            for p in day.get("projects", []):
+                if p not in projects and Path(p).is_dir():
+                    try:
+                        projects[p] = open_store(p)
+                    except Exception:
+                        continue
+        for st, c in projects.values():
+            try:
+                queue += restore_events(st, c, state, now)
+            except Exception:
+                continue
+        queue = queue[-MAX_EVENTS:]
+        ok, n, days = _send(state, cfg, queue, now)
+        if not n:
+            msg = "nothing to send yet: reports hold finished days and finished restores"
+        elif ok:
+            queue = []
+            state["last_send"] = day_of(now)
+            state["sent_days"] = state.get("sent_days", []) + days
+            msg = f"sent a report with {n} event{'s' if n != 1 else ''} (see `{state_dir() / 'telemetry-sent.jsonl'}`)"
+        else:
+            msg = "the server could not be reached or did not accept the report; it is kept and goes out with the next send"
+        _write("telemetry-queue.json", queue)
+        save_state(state)
+        return msg
 
 
 def preview(store, cfg, now: float | None = None) -> dict | None:

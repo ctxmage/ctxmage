@@ -637,3 +637,14 @@ def test_rules_become_nodes_once_and_ride_every_restore(tmp_path):
     store.save_map(cmap)
     text, _ = engine.rehydration_text(store, cfg, focus=None)
     assert "trailing newline" in text
+
+
+def test_version_names_the_installed_edition(monkeypatch, capsys):
+    import ctxmage
+    from ctxmage import cli
+    monkeypatch.setattr(ctxmage, "edition", lambda: ("ctxmage", ctxmage.__version__))
+    assert cli.main(["version"]) == 0
+    assert capsys.readouterr().out.strip() == f"ctxmage {ctxmage.__version__}"
+    monkeypatch.setattr(ctxmage, "edition", lambda: ("ctxmage pro", "2.0.0"))
+    cli.main(["version"])
+    assert capsys.readouterr().out.strip() == f"ctxmage pro 2.0.0 (ctxmage {ctxmage.__version__})"

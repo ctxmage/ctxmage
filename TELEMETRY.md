@@ -20,6 +20,10 @@ Nothing is sent until ctxmage has shown you the notice once, at setup (`ctxmage 
 
 After that, ctxmage sends at most one report a day, in the background from the hook that already runs at the end of each turn. It has a 2-second limit and is dropped if it fails, so it never slows you down and never retries.
 
+There is no timer: the report goes out with the first turn of a later day, in any project. If you don't use ctxmage for a few days, the report waits and then covers every finished day since the last one (up to 30 days back). A restore is reported once it is finished, at the first turn back in the project it happened in.
+
+`ctxmage telemetry send` sends a report right away. It picks up finished restores from every project used in the last 30 days, not only the current one. If the server can't be reached, the report is kept for the next send. It still sends nothing while reports are off.
+
 ## What is sent
 
 The full list is [telemetry/schema.json](telemetry/schema.json). The server rejects any field that isn't in it.

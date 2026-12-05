@@ -197,6 +197,9 @@ def cmd_telemetry(store, cfg, args):
     if act == "forget":
         print(f"ctxmage: {T.forget()}.")
         return
+    if act == "send":
+        print(f"ctxmage: {T.send_now(store, cfg)}.")
+        return
     st = T.load_state()
     why = T.off_reason(st)
     if act == "status":
@@ -234,8 +237,16 @@ def cmd_export(store, cfg, args):
     print(json.dumps({"title": root["topic"], "nodes": root.get("children", [])}, indent=1))
 
 
+def version_line() -> str:
+    """`ctxmage 0.1.0`, or an add-on edition's name and version with the base it runs on."""
+    from . import __version__, edition
+    name, ver = edition()
+    return f"{name} {ver}" + ("" if name == "ctxmage" else f" (ctxmage {__version__})")
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="ctxmage")
+    ap.add_argument("--version", action="version", version=version_line())
     ap.add_argument("--project", help="project dir (default: $CLAUDE_PROJECT_DIR or cwd)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("show"); s.add_argument("--max", type=int, default=120); s.add_argument("--files", action="store_true")
@@ -267,13 +278,17 @@ def main(argv=None) -> int:
     s.add_argument("--budget", type=int, help="restore size in tokens for --what-if")
     s = sub.add_parser("telemetry", help="anonymous usage reports: show what is sent, turn them off")
     s.add_argument("action", nargs="?", default="status",
-                   choices=["status", "show", "off", "on", "detailed", "basic", "reset-id", "forget"])
+                   choices=["status", "show", "send", "off", "on", "detailed", "basic", "reset-id", "forget"])
+    sub.add_parser("version", help="the installed edition and version")
     s = sub.add_parser("setup", help="configure Claude Code, Codex, or both")
     s.add_argument("--agent", choices=("claude", "codex", "both"), required=True)
     s.add_argument("--remove", action="store_true", help="disconnect the selected agents; keep maps and the installed package")
     args = ap.parse_args(argv)
     from .hooks import utf8_stdio
     utf8_stdio()
+    if args.cmd == "version":
+        print(version_line())
+        return 0
     if args.cmd == "setup":
         from .agent_setup import setup
         return setup(args.agent, remove=args.remove)
