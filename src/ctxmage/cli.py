@@ -108,8 +108,15 @@ def cmd_stats(store, cfg, args):
     if args.json:
         print(json.dumps(s, indent=1))
         return
+    project_rows = savings.project_savings(store, cfg)
+    _stats_report(store, cfg, args, sid, path, s, [r for r in project_rows if r.session == sid])
+    star = savings.star_line(project_rows, cfg, _plan(cfg, path))
+    if star:
+        print("\n" + star)
+
+
+def _stats_report(store, cfg, args, sid, path, s, rows):
     details = args.details or cfg.report_details
-    rows = [r for r in savings.project_savings(store, cfg) if r.session == sid]
     if details:
         print(f"Session {sid[:8]}: {s['calls']} API calls ({s['sidechain_calls']} subagent), "
               f"~${s['usd']:.2f} at list price")
@@ -167,8 +174,11 @@ def cmd_savings(store, cfg, args):
                           for r in rows], indent=1))
         return
     last = store.read_json("last_session.json", {}) or {}
-    print(savings.format_report(rows, cfg, details=args.details or cfg.report_details,
-                                plan=_plan(cfg, last.get("transcript_path"))))
+    plan = _plan(cfg, last.get("transcript_path"))
+    print(savings.format_report(rows, cfg, details=args.details or cfg.report_details, plan=plan))
+    star = savings.star_line(rows, cfg, plan)
+    if star:
+        print("\n" + star)
 
 
 def cmd_telemetry(store, cfg, args):

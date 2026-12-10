@@ -401,6 +401,38 @@ def headline(rows: list[SessionSavings], where: str, plan=None) -> str:
     return line
 
 
+STAR_URL = "https://github.com/ctxmage/ctxmage"
+STAR_STATE = "star.json"                      # in the user-level state folder: shown once per machine
+STAR_MIN_USD, STAR_MIN_SHARE, STAR_MIN_RESTORES = 5.0, 0.20, 3
+
+
+def star_line(rows: list[SessionSavings], cfg: Config, plan=None) -> str:
+    """One line asking for a GitHub star, once ever, and only after a clear saving: at least
+    STAR_MIN_RESTORES restores, $STAR_MIN_USD saved at API prices and STAR_MIN_SHARE of the cost.
+    Reports only, never hooks. `star_hint = false` turns it off. "" otherwise."""
+    if not cfg.star_hint:
+        return ""
+    rows = [r for r in rows if r.calls]
+    without = sum(r.usd_without for r in rows)
+    saved = without - sum(r.usd_actual + r.usd_map + r.usd_compact for r in rows)
+    if len(rows) < STAR_MIN_RESTORES or saved < STAR_MIN_USD or saved < STAR_MIN_SHARE * without:
+        return ""
+    try:
+        from .telemetry import state_dir
+        f = state_dir() / STAR_STATE
+        if f.exists():
+            return ""
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text('{"shown": true}\n', encoding="utf-8")
+    except OSError:
+        return ""
+    share = 100 * saved / without
+    what = (f"about {share:.0f}% of your plan's usage" if getattr(plan, "kind", plan) == "subscription"
+            else f"about ${saved:.0f} ({share:.0f}%)")
+    return (f"ctxmage has saved you {what} across {len(rows)} restores. If it's useful, a star on "
+            f"GitHub helps others find it: {STAR_URL} (shown once)")
+
+
 def cost_breakdown(rows: list[SessionSavings], indent: str = "") -> list[str]:
     """Where the money went, with Claude Code's compaction calls on their own line."""
     rows = [r for r in rows if r.calls or not r.note]

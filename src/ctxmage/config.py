@@ -27,6 +27,7 @@ class Config:
     compact_summary: str = "short"                # short | minimal (one sentence: rely on the map + recall)
     timeout_s: float = 60.0
     plan: str = "auto"                            # auto | subscription | api: how stats/savings word the saving
+    star_hint: bool = True                        # one line asking for a GitHub star, once, after a clear saving
     report_details: bool = False                  # stats/savings show the full breakdown, as with --details
     # counterfactual ("without the map") assumptions used by `ctxmage savings`
     compact_at: int = 0                           # tokens where the agent would auto-compact; 0 = read its settings (compact_point.py)
