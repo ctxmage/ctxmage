@@ -275,7 +275,7 @@ def test_replay_prices_dropped_history_as_reads_or_writes():
 
 
 def test_replay_charges_one_compaction_when_window_would_overflow():
-    cfg = Config(context_window=200_000, auto_compact_at=0.9, compacted_tokens=25_000)
+    cfg = Config(compact_at=180_000, compacted_tokens=25_000)
     calls = [_call(0, 20_000), _call(1, 30_000), _call(2, 60_000)]
     r = savings.replay(calls, ctx_before=170_000, cfg=cfg, model_default="claude-opus-5-5")
     assert r["compactions_avoided"] == 1          # call 1: 30k + 150k > 180k
@@ -426,7 +426,7 @@ def test_build_writes_evidence_and_recall_finds_it(tmp_path):
 def test_policy_simulation():
     from ctxmage.config import Config
     from ctxmage.policies import simulate
-    cfg = Config(main_model="claude-opus-5-5", context_window=200_000, auto_compact_at=0.9, compacted_tokens=20_000)
+    cfg = Config(main_model="claude-opus-5-5", compact_at=180_000, compacted_tokens=20_000)
     steps = [(10_000, False, True)] * 40          # 400k of growth, warm cache
     c = simulate(steps, 20_000, cfg, policy="compact")
     m = simulate(steps, 20_000, cfg, policy="map@50k", threshold=50_000, restore=5_000, segments=40)

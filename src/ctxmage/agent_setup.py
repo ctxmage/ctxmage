@@ -1,4 +1,5 @@
-"""One setup interface for Claude Code, Codex, or both."""
+"""One setup interface for Claude Code, Codex, or both: backs up their configuration, then runs
+claude_setup and/or codex_setup."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -9,9 +10,7 @@ import shutil
 import subprocess
 import uuid
 
-
-def _claude_home() -> Path:
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+from .claude_setup import _claude_home
 
 
 def _backup(agent: str) -> Path:
@@ -20,7 +19,7 @@ def _backup(agent: str) -> Path:
     if agent in ("codex", "both"):
         codex = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
         paths += [codex / "hooks.json", codex / "hooks.json.bak-ctxmage",
-                  Path.home() / ".agents/skills/ctxmage"]
+                  Path.home() / ".agents/skills/ctxmage", codex / "config.toml"]
     if agent in ("claude", "both"):
         claude = _claude_home()
         paths += [claude / "settings.json", claude / "plugins/known_marketplaces.json",
@@ -47,67 +46,6 @@ def _backup(agent: str) -> Path:
     return backup
 
 
-PERMISSION_RULE = "Bash(ctxmage:*)"
-BUDGET_KEY, BUDGET = "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS", "5000"
-
-
-def _unconfigure_claude_settings(settings: Path) -> None:
-    """Undo what setup added to settings.json, and nothing else."""
-    if not settings.exists():
-        return
-    data = json.loads(settings.read_text(encoding="utf-8"))
-    changed = False
-    permissions = data.get("permissions")
-    if isinstance(permissions, dict) and PERMISSION_RULE in (permissions.get("allow") or []):
-        permissions["allow"] = [rule for rule in permissions["allow"] if rule != PERMISSION_RULE]
-        if not permissions["allow"]:
-            del permissions["allow"]
-        if not permissions:
-            del data["permissions"]
-        changed = True
-    env = data.get("env")
-    # Only the value setup writes; a budget the user chose is theirs to keep.
-    if isinstance(env, dict) and env.get(BUDGET_KEY) == BUDGET:
-        del env[BUDGET_KEY]
-        if not env:
-            del data["env"]
-        changed = True
-    if changed:
-        settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-
-
-def _claude(remove: bool) -> None:
-    executable = shutil.which("claude")
-    if executable is None:
-        raise RuntimeError("Claude Code CLI is not on PATH")
-    if remove:
-        # Settings first: if the plugin was already uninstalled by hand, the cleanup still happens.
-        _unconfigure_claude_settings(_claude_home() / "settings.json")
-        subprocess.run([executable, "plugin", "uninstall", "ctxmage@ctxmage", "--scope", "user"], check=True)
-        print("ctxmage: Claude Code disconnected. Project maps and the installed package were kept.")
-        return
-    result = subprocess.run([executable, "plugin", "marketplace", "list", "--json"],
-                            check=True, capture_output=True, text=True, encoding="utf-8")
-    markets = json.loads(result.stdout)
-    if not isinstance(markets, list):
-        raise RuntimeError("Unexpected marketplace list from Claude Code; update its CLI")
-    if not any(m.get("name") == "ctxmage" for m in markets):
-        subprocess.run([executable, "plugin", "marketplace", "add", "ctxmage/ctxmage"], check=True)
-    subprocess.run([executable, "plugin", "install", "ctxmage@ctxmage", "--scope", "user"], check=True)
-    settings = _claude_home() / "settings.json"
-    data = json.loads(settings.read_text(encoding="utf-8")) if settings.exists() else {}
-    # Plugin-provided timeouts cannot raise Claude's 1.5s overall exit budget.
-    # Allow shell/Python startup and the final local flush, preserving user overrides.
-    if BUDGET_KEY not in os.environ:
-        data.setdefault("env", {}).setdefault(BUDGET_KEY, BUDGET)
-    allow = data.setdefault("permissions", {}).setdefault("allow", [])
-    if PERMISSION_RULE not in allow:
-        allow.append(PERMISSION_RULE)
-    settings.parent.mkdir(parents=True, exist_ok=True)
-    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    print("ctxmage: Claude Code configured. Restart Claude Code to load the plugin.")
-
-
 def setup(agent: str, remove: bool = False) -> int:
     # Check prerequisites before writing configuration for either agent.
     if agent in ("claude", "both") and not shutil.which("claude"):
@@ -116,7 +54,8 @@ def setup(agent: str, remove: bool = False) -> int:
     try:
         _backup(agent)
         if agent in ("claude", "both"):
-            _claude(remove)
+            from .claude_setup import setup as setup_claude
+            setup_claude(remove)
         if agent in ("codex", "both"):
             from .codex_setup import setup as setup_codex
             code = setup_codex(remove=remove)

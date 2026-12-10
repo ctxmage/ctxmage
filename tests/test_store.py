@@ -33,3 +33,29 @@ def test_project_settings_and_env_precedence(tmp_path, monkeypatch):
     assert store.dir == state
     assert cfg.rehydrate_budget == 1600
     assert cfg.nudge_threshold == 80000
+
+
+def test_addon_defaults_sit_between_built_in_and_project_settings(tmp_path, monkeypatch):
+    import importlib.metadata as md
+    from ctxmage import config
+
+    class EP:
+        def __init__(self, name, value):
+            self.name, self._v = name, value
+
+        def load(self):
+            if isinstance(self._v, Exception):
+                raise self._v
+            return self._v
+
+    eps = [EP("pro", {"nudge_threshold": 60000, "build_min_tokens": 30000, "not_a_setting": 1}),
+           EP("broken", ImportError("gone"))]
+    monkeypatch.setattr(md, "entry_points", lambda group: eps if group == config.DEFAULTS_GROUP else [])
+    for k in ("NUDGE_THRESHOLD", "BUILD_MIN_TOKENS"):
+        monkeypatch.delenv(f"CTXMAGE_{k}", raising=False)
+    (tmp_path / "config.toml").write_text("build_min_tokens = 0\n")
+    cfg = config.load_config(tmp_path)
+    assert cfg.nudge_threshold == 60000           # add-on beats the built-in default
+    assert cfg.build_min_tokens == 0              # the project file beats the add-on
+    assert cfg.restore_file_budget == config.Config().restore_file_budget
+    assert "not_a_setting" not in cfg.extra

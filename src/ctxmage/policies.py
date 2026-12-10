@@ -1,8 +1,8 @@
 """Compare context policies on real sessions, re-simulated from their token growth.
 
 Policies:
-  compact@92%  carry the whole conversation; auto-compact when base + conversation reaches
-               cfg.auto_compact_at x cfg.context_window (Claude Code's behaviour), leaving
+  compact      carry the whole conversation; auto-compact when base + conversation reaches the
+               point the user's Claude Code settings give (cfg.compact_at overrides), leaving
                cfg.compacted_tokens; the compaction call reads the history and writes a summary
   map@T        keep the map updated after every turn (Haiku, paid for every segment) and reset
                (/ctxmage:map-reset + /clear) whenever the conversation passes T tokens, leaving
@@ -21,6 +21,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .compact_point import compact_trigger
 from .config import Config
 from .pricing import PRICING
 from .transcript import api_calls, extract_turns, read_new
@@ -64,7 +65,7 @@ def simulate(steps, base: int, cfg: Config, *, policy: str, threshold: int = 0, 
     cr, cw5, cw1h, outp = (p["cache_read"] / 1e6, p.get("cache_write", p["input"] * 1.25) / 1e6,
                            p.get("cache_write_1h", p["input"] * 2) / 1e6, p["output"] / 1e6)
     r = PolicyRun(policy, session, calls=len(steps))
-    limit = int(cfg.auto_compact_at * cfg.context_window) - base
+    limit = (cfg.compact_at or compact_trigger("claude", cfg.main_model)) - base
     carried, rewrite, restored = 0, False, False
     if policy.startswith("map"):
         r.one_off_usd += segments * BUILD_USD_PER_SEGMENT
@@ -112,7 +113,7 @@ def format_compare(rows: list[list[PolicyRun]], cfg: Config, restore: int) -> st
         return "ctxmage policies: no sessions."
     names = [r.policy for r in rows[0]]
     lines = [f"Policies re-simulated on {len(rows)} real sessions ({sum(r[0].calls for r in rows):,} main calls), "
-             f"{cfg.main_model}, {cfg.context_window:,}-token window, auto-compact at {cfg.auto_compact_at:.0%}; "
+             f"{cfg.main_model}, auto-compact at ~{(cfg.compact_at or compact_trigger('claude', cfg.main_model)) // 1000}k; "
              f"map restore ~{restore:,} tokens", ""]
     hdr = (f"{'policy':<14}{'$ total':>9}{'vs compact':>12}{'conv tokens sent':>18}{'vs compact':>12}"
            f"{'resets':>8}{'calls on restore':>18}{'$ one-off':>11}")
