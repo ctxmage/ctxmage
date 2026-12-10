@@ -56,6 +56,8 @@ ctxmage has built-in token and cost reporting, so you can see the estimated savi
 
 **[Install it](#install). Code as usual. See what you save.**
 
+If ctxmage saves you tokens, a ⭐ on this repo helps other developers find it.
+
 ## Install
 
 **Let your agent do it.** Paste this into Claude Code or Codex:
@@ -171,6 +173,7 @@ Put settings in `<project>/.ctxmage/config.toml`, or set them as `CTXMAGE_<NAME>
 | `steer_compact` | `true` | Give the map to `/compact` as instructions for its summary |
 | `plan` | `auto` | `subscription` or `api`, if plan detection gets it wrong |
 | `report_details` | `false` | Always show the detailed breakdown in the reports |
+| `star_hint` | `true` | Once you've saved a clear amount, the reports ask for a GitHub star one time; `false` never asks |
 
 ## Windows
 

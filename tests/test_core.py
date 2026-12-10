@@ -648,3 +648,25 @@ def test_version_names_the_installed_edition(monkeypatch, capsys):
     monkeypatch.setattr(ctxmage, "edition", lambda: ("ctxmage pro", "2.0.0"))
     cli.main(["version"])
     assert capsys.readouterr().out.strip() == f"ctxmage pro 2.0.0 (ctxmage {ctxmage.__version__})"
+
+
+def test_star_line_once_only_after_a_clear_saving(monkeypatch):
+    from types import SimpleNamespace
+    from ctxmage import savings
+    from ctxmage.config import Config
+
+    def row(without, actual):
+        return savings.SessionSavings("s", "", calls=10, usd_without=without, usd_actual=actual)
+
+    cfg = Config()
+    assert savings.star_line([row(10, 2)] * 2, cfg) == ""                 # too few restores
+    assert savings.star_line([row(1, 0.5)] * 3, cfg) == ""                # under $5
+    assert savings.star_line([row(100, 90)] * 3, cfg) == ""               # $30 but only 10%
+    assert savings.star_line([row(10, 2)] * 3, Config(star_hint=False)) == ""
+    line = savings.star_line([row(10, 2)] * 3, cfg)
+    assert "$24 (80%)" in line and "3 restores" in line and savings.STAR_URL in line
+    assert savings.star_line([row(10, 2)] * 3, cfg) == ""                 # never twice
+    from ctxmage.telemetry import state_dir
+    (state_dir() / savings.STAR_STATE).unlink()
+    sub = savings.star_line([row(10, 2)] * 3, cfg, SimpleNamespace(kind="subscription"))
+    assert "80% of your plan's usage" in sub and "$" not in sub.split("http")[0]
