@@ -98,11 +98,11 @@ Add `--dry-run` to preview installation steps without changing anything. If ctxm
 
 ## Using it
 
-Work as usual. There's nothing to run. Both Claude Code and Codex update the map through a background hook after each completed turn, once the conversation passes the build threshold (30k tokens by default). Before compaction or a requested fresh start, ctxmage brings the map up to date regardless of size. Your agent can use recall whenever it needs earlier details.
+Work as usual. There's nothing to run. Both Claude Code and Codex update the map through a background hook after each completed turn, once the conversation passes the build threshold (50k tokens by default). Before compaction or a requested fresh start, ctxmage brings the map up to date regardless of size. Your agent can use recall whenever it needs earlier details.
 
 After compaction, ctxmage restores relevant context from the map so you can keep working. Your agent can recall earlier details whenever it needs them.
 
-**To save more, compact earlier.** Every call after a compact sends less, so the sooner it happens, the bigger the saving. Auto-compact only starts when the context window is nearly full. ctxmage shows a hint once the conversation passes about 60k tokens, and again at each further 60k: run `/compact` then, or lower Claude Code's auto-compact threshold once so it happens sooner on its own. Your conversation stays on screen either way.
+**Setup compacts earlier for you:** at 200k tokens instead of Claude Code's default of about 367k, because the map carries what compaction drops. An auto-compact limit you already set is kept; change it any time with `/autocompact`.
 
 ### Claude Code
 
@@ -162,9 +162,11 @@ Put settings in `<project>/.ctxmage/config.toml`, or set them as `CTXMAGE_<NAME>
 
 | Setting | Default | What it does |
 |---|---|---|
-| `nudge_threshold` | `60000` | Conversation size, in tokens, at which the hint appears |
+| `nudge_threshold` | `200000` | Conversation size, in tokens, at which the hint appears |
 | `rehydrate_budget` | `2000` | Size of the context a restore adds, in tokens |
-| `build_min_tokens` | `30000` | Skip building until the conversation passes this size; `0` builds from the first turn |
+| `restore_file_budget` | `3000` | Size of the fuller restore file Claude can read, in tokens |
+| `compact_window` | `200000` | Auto-compact point setup gives Claude Code and Codex, in tokens (at least `100000`) |
+| `build_min_tokens` | `50000` | Skip building until the conversation passes this size; `0` builds from the first turn |
 | `restore_on_compact` | `true` | Add the map's context after every compact |
 | `steer_compact` | `true` | Give the map to `/compact` as instructions for its summary |
 | `plan` | `auto` | `subscription` or `api`, if plan detection gets it wrong |

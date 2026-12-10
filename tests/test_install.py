@@ -10,6 +10,7 @@ import pytest
 
 from ctxmage import agent_setup as setup
 from ctxmage import codex_setup
+from ctxmage import claude_setup
 
 spec = importlib.util.spec_from_file_location("ctxmage_installer", Path(__file__).parents[1] / "install.py")
 installer = importlib.util.module_from_spec(spec)
@@ -178,7 +179,7 @@ def test_claude_remove_drops_emptied_sections_and_keeps_user_budget(isolated, mo
 def test_both_runs_each_agent_and_remove_keeps_maps(isolated, monkeypatch):
     claude = Mock()
     codex = Mock(return_value=0)
-    monkeypatch.setattr(setup, "_claude", claude)
+    monkeypatch.setattr(claude_setup, "setup", claude)
     monkeypatch.setattr(codex_setup, "setup", codex)
     assert setup.setup("both", remove=True) == 0
     claude.assert_called_once_with(True)
@@ -198,3 +199,93 @@ def test_setup_cli_dispatches_without_opening_project_store(monkeypatch):
     monkeypatch.setattr(cli.engine, "open_store", Mock(side_effect=AssertionError("opened map")))
     assert cli.main(["setup", "--agent", "codex"]) == 0
     configured.assert_called_once_with("codex", remove=False)
+
+
+@pytest.fixture
+def public_defaults(monkeypatch):
+    from ctxmage import config
+    monkeypatch.setattr(config, "addon_defaults", lambda: {})   # no add-on, whatever is installed
+    monkeypatch.delenv("CTXMAGE_COMPACT_WINDOW", raising=False)
+    for key in claude_setup.WINDOW_ENV:
+        monkeypatch.delenv(key, raising=False)
+
+
+def test_claude_setup_lowers_auto_compact_and_remove_takes_only_its_value(isolated, monkeypatch, public_defaults):
+    settings = isolated / "claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"other": True}))
+    monkeypatch.setattr(setup.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout='[{"name":"ctxmage"}]'))
+    monkeypatch.delenv("CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS", raising=False)
+    assert setup.setup("claude") == 0
+    assert json.loads(settings.read_text())["autoCompactWindow"] == 200_000
+    assert setup.setup("claude") == 0                          # a re-run treats its own value as its own
+    assert json.loads(settings.read_text())["autoCompactWindow"] == 200_000
+    assert setup.setup("claude", remove=True) == 0
+    assert json.loads(settings.read_text()) == {"other": True}
+
+
+@pytest.mark.parametrize("user", [{"autoCompactWindow": 500_000},
+                                  {"modelSettings": {"claude-opus-5-5": {"autoCompactWindow": "auto"}}},
+                                  {"env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "50"}}])
+def test_claude_setup_keeps_the_users_auto_compact_choice(isolated, monkeypatch, public_defaults, user):
+    settings = isolated / "claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps(user))
+    monkeypatch.setattr(setup.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout='[{"name":"ctxmage"}]'))
+    assert setup.setup("claude") == 0
+    result = json.loads(settings.read_text())
+    assert result.get("autoCompactWindow") == user.get("autoCompactWindow")
+    assert setup.setup("claude", remove=True) == 0
+    assert json.loads(settings.read_text()).get("autoCompactWindow") == user.get("autoCompactWindow")
+
+
+def test_compact_point_follows_add_on_default_with_a_floor(monkeypatch):
+    from ctxmage import config
+    monkeypatch.delenv("CTXMAGE_COMPACT_WINDOW", raising=False)
+    monkeypatch.setattr(config, "addon_defaults", lambda: {"compact_window": 60_000, "nudge_threshold": 999})
+    assert config.install_compact_tokens() == 100_000
+    monkeypatch.setattr(config, "addon_defaults", lambda: {"compact_window": 150_000})
+    assert config.install_compact_tokens() == 150_000
+
+
+def test_codex_compact_limit_goes_before_tables_and_respects_the_user(tmp_path, public_defaults):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('model = "gpt-5.6"\n\n[profiles.fast]\nmodel = "gpt-5.6-luna"\n')
+    assert codex_setup.write_compact_limit(cfg) == "set"
+    import tomllib
+    data = tomllib.loads(cfg.read_text())
+    assert data["model_auto_compact_token_limit"] == 200_000 and "model_auto_compact_token_limit" not in data["profiles"]["fast"]
+    assert codex_setup.write_compact_limit(cfg) == "set"           # idempotent: one line, not two
+    assert cfg.read_text().count("model_auto_compact_token_limit") == 1
+    assert codex_setup.write_compact_limit(cfg, remove=True) == "removed"
+    assert cfg.read_text() == 'model = "gpt-5.6"\n\n[profiles.fast]\nmodel = "gpt-5.6-luna"\n'
+    cfg.write_text("model_auto_compact_token_limit = 300000\n")
+    assert codex_setup.write_compact_limit(cfg) == "kept"
+    assert codex_setup.write_compact_limit(cfg, remove=True) == ""
+    assert cfg.read_text() == "model_auto_compact_token_limit = 300000\n"
+    missing = tmp_path / "new" / "config.toml"
+    assert codex_setup.write_compact_limit(missing) == "set"
+    assert tomllib.loads(missing.read_text())["model_auto_compact_token_limit"] == 200_000
+
+
+def test_codex_compact_limit_keeps_windows_line_ends_and_bom(tmp_path, public_defaults):
+    cfg = tmp_path / "config.toml"
+    original = '\ufeffmodel = "gpt-5.6"\r\n\r\n[profiles.fast]\r\nmodel = "gpt-5.6-luna"\r\n'.encode("utf-8")
+    cfg.write_bytes(original)
+    assert codex_setup.write_compact_limit(cfg) == "set"
+    raw = cfg.read_bytes()
+    assert raw.startswith("\ufeff".encode("utf-8")) and b"\n" not in raw.replace(b"\r\n", b"")
+    assert b"model_auto_compact_token_limit = 200000" in raw
+    from ctxmage import compact_point
+    assert compact_point.codex_trigger("gpt-5.6-sol", tmp_path) == int(272_000 * 0.9)   # setup's line ignored
+    assert codex_setup.write_compact_limit(cfg, remove=True) == "removed"
+    assert cfg.read_bytes() == original
+
+
+def test_claude_setup_reads_settings_saved_with_a_bom(isolated, monkeypatch, public_defaults):
+    settings = isolated / "claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes("\ufeff".encode("utf-8") + json.dumps({"other": True}).encode("utf-8"))
+    monkeypatch.setattr(setup.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout='[{"name":"ctxmage"}]'))
+    assert setup.setup("claude") == 0
+    assert json.loads(settings.read_text(encoding="utf-8"))["other"] is True

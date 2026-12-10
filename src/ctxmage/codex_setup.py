@@ -1,9 +1,10 @@
 """Wire ctxmage into OpenAI Codex (CLI, IDE extension, desktop app) on macOS, Linux or Windows.
 
-`ctxmage setup --agent codex` adds user-level hooks to ~/.codex/hooks.json (CODEX_HOME moves it) and
-writes the ctxmage skill to ~/.agents/skills/ctxmage/. It is safe to re-run, and `--remove` takes
-both out again. Codex runs new or changed hooks only after you trust them (/hooks in the CLI,
-Review hooks in the app).
+`ctxmage setup --agent codex` adds user-level hooks to ~/.codex/hooks.json (CODEX_HOME moves it),
+writes the ctxmage skill to ~/.agents/skills/ctxmage/, and sets an earlier auto-compact threshold
+(for typical models) in ~/.codex/config.toml unless the user already set one. It is safe to
+re-run, and `--remove` takes all of it out again. Codex runs new or changed hooks only after
+you trust them (/hooks in the CLI, Review hooks in the app).
 
 The hook commands point at whichever copy of ctxmage runs this:
 - a clone or a Claude Code plugin install (it has bin/): its launchers. A Claude marketplace
@@ -15,8 +16,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
+import tomllib
 from importlib import resources
 from pathlib import Path
 
@@ -113,7 +116,7 @@ def _is_ours(group: dict) -> bool:
 
 
 def write_hooks(path: Path, root: Path | None, remove: bool = False) -> None:
-    h = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    h = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
     if path.exists():
         shutil.copy2(path, path.with_name(path.name + ".bak-ctxmage"))
     hooks = h.setdefault("hooks", {})
@@ -131,6 +134,52 @@ def write_hooks(path: Path, root: Path | None, remove: bool = False) -> None:
             hooks.setdefault(ev, []).append(group)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(h, indent=2) + "\n", encoding="utf-8")
+
+
+COMPACT_KEY = "model_auto_compact_token_limit"
+COMPACT_MARK = "# set by ctxmage setup"
+_OUR_COMPACT = re.compile(rf"^{COMPACT_KEY}[ \t]*=.*{re.escape(COMPACT_MARK)}[ \t]*$\n?", re.M)
+
+
+def read_toml_text(path: Path) -> tuple[str, str, bool]:
+    """config.toml as text with "\n" line ends, plus its own line end and whether it had a UTF-8
+    BOM (Windows editors add one; tomllib rejects it), so a write can give both back."""
+    raw = path.read_bytes().decode("utf-8") if path.exists() else ""
+    bom = raw.startswith("\ufeff")
+    raw = raw.removeprefix("\ufeff")
+    nl = "\r\n" if "\r\n" in raw else "\n"
+    return raw.replace("\r\n", "\n"), nl, bom
+
+
+def _write_toml_text(path: Path, text: str, nl: str, bom: bool) -> None:
+    # bytes, not write_text: Windows text mode would turn every line end into CRLF
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes((("\ufeff" if bom else "") + text.replace("\n", nl)).encode("utf-8"))
+
+
+def write_compact_limit(path: Path, remove: bool = False) -> str:
+    """Lower Codex's auto-compact point (tokens) in config.toml, marked so removal finds it.
+    A value the user set is left alone. The file keeps its line ends and BOM. Returns what
+    happened, for the setup message."""
+    text, nl, bom = read_toml_text(path)
+    ours = _OUR_COMPACT.search(text)
+    text = _OUR_COMPACT.sub("", text)
+    if remove:
+        if ours:
+            _write_toml_text(path, text, nl, bom)
+        return "removed" if ours else ""
+    try:
+        if COMPACT_KEY in tomllib.loads(text):
+            return "kept"
+    except tomllib.TOMLDecodeError:
+        return "unreadable"
+    from .config import install_compact_tokens
+    line = f"{COMPACT_KEY} = {install_compact_tokens()}  {COMPACT_MARK}\n"
+    # top-level keys must come before the first [table]
+    m = re.search(r"^[ \t]*\[", text, re.M)
+    text = text[:m.start()] + line + text[m.start():] if m else (text + ("\n" if text and not text.endswith("\n") else "") + line)
+    _write_toml_text(path, text, nl, bom)
+    return "set"
 
 
 def write_skill(skills: Path, remove: bool = False) -> Path:
@@ -155,12 +204,23 @@ def setup(remove: bool = False) -> int:
     root = plugin_root()
     write_hooks(hooks_path, root, remove)
     skill = write_skill(Path.home() / ".agents" / "skills", remove)
+    compact = write_compact_limit(codex_home / "config.toml", remove)
     if remove:
         print(f"ctxmage: hooks removed from {hooks_path}; skill removed from {skill}")
+        if compact == "removed":
+            print(f"ctxmage: auto-compact limit removed from {codex_home / 'config.toml'}")
         return 0
     print(f"ctxmage: hooks written to {hooks_path}")
     print(f"ctxmage: skill written to {skill}")
     print(f"ctxmage: hooks run {hook_command('Stop', root)}")
+    if compact == "set":
+        from .config import install_compact_tokens
+        print(f"ctxmage: set Codex's auto-compact threshold to {install_compact_tokens():,} tokens "
+              f"({COMPACT_KEY} in config.toml, subject to model caps and config overrides).")
+    elif compact == "kept":
+        print(f"ctxmage: auto-compact left as you set it ({COMPACT_KEY}).")
+    elif compact == "unreadable":
+        print("ctxmage: config.toml did not parse, so the auto-compact limit was not set.")
     if root is not None and _in_versioned_cache(root):
         print("ctxmage: note: that path is a versioned plugin folder and changes when the plugin "
               "updates; run `ctxmage setup --agent codex` again after each update.")

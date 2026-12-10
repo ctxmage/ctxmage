@@ -28,9 +28,11 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .compact_point import compact_trigger
 from .config import Config
 from .pricing import PRICING
 from .store import Store
+from . import transcript_codex
 from .transcript import Call, api_calls, read_new
 
 
@@ -50,6 +52,7 @@ class SessionSavings:
     mode: str = "clear"
     compactions_avoided: int = 0
     cold_calls: int = 0                   # calls that missed the cache
+    compact_at: int = 0                   # where the agent would have auto-compacted without the map
     note: str = ""
     per_call: list[dict] = field(default_factory=list)
 
@@ -69,17 +72,22 @@ def _price(c: Call, model: str) -> float:
                         output_tokens=c.output_tokens) or 0.0
 
 
-def replay(calls: list[Call], ctx_before: int, cfg: Config, model_default: str) -> dict:
-    """Core counterfactual over one session's calls (pure; used by tests)."""
+def replay(calls: list[Call], ctx_before: int, cfg: Config, model_default: str,
+           compact_at: int | None = None) -> dict:
+    """Core counterfactual over one session's calls. `compact_at`: where the agent would have
+    auto-compacted without the map (default: cfg.compact_at, else the Claude Code settings)."""
     main = [c for c in calls if not c.sidechain]
     side = [c for c in calls if c.sidechain]
     out = {"calls": len(calls), "tokens_actual": 0, "tokens_without": 0, "usd_actual": 0.0,
-           "usd_without": 0.0, "compactions_avoided": 0, "cold_calls": 0, "dropped": 0, "per_call": []}
+           "usd_without": 0.0, "compactions_avoided": 0, "cold_calls": 0, "dropped": 0, "per_call": [],
+           "compact_at": 0}
     if not main:
         return out
     c0 = main[0].context_tokens
     extra = out["dropped"] = max(0, ctx_before - c0)
-    compact_at = cfg.auto_compact_at * cfg.context_window
+    if compact_at is None:
+        compact_at = cfg.compact_at or compact_trigger("claude", main[0].model or model_default)
+    out["compact_at"] = compact_at
     for i, c in enumerate(main):
         model = c.model or model_default
         actual = _price(c, model)
@@ -167,13 +175,16 @@ def project_savings(store: Store, cfg: Config) -> list[SessionSavings]:
                    if r.get("mode") == "compact" and _transcript_for(r) == path and r.get("entry_index", 0) > start]
             entries = entries[start: nxt[0] if nxt else None]
         calls = api_calls(entries)
-        r = replay(calls, rh.get("ctx_before", 0), cfg, cfg.main_model)
+        model = next((c.model for c in calls if not c.sidechain and c.model), None) or cfg.main_model
+        agent = "codex" if transcript_codex.is_codex(entries) else "claude"
+        at = cfg.compact_at or compact_trigger(agent, model, store.dir.parent)
+        r = replay(calls, rh.get("ctx_before", 0), cfg, cfg.main_model, compact_at=at)
+        s.compact_at = at
         s.calls, s.dropped_tokens = r["calls"], r["dropped"]
         s.tokens_actual, s.tokens_without = r["tokens_actual"], r["tokens_without"]
         s.usd_actual, s.usd_without = r["usd_actual"], r["usd_without"]
         s.compactions_avoided, s.cold_calls, s.per_call = r["compactions_avoided"], r["cold_calls"], r["per_call"]
         if compact:
-            model = next((c.model for c in calls if not c.sidechain and c.model), None) or cfg.main_model
             s.usd_compact = compact_call_usd(rh.get("ctx_before", 0),
                                              _summary_tokens(entries) or cfg.compact_output_tokens, model)
         for sid in (s.session, s.from_session):  # map cost counted once per session across the report
@@ -417,6 +428,11 @@ def cost_breakdown(rows: list[SessionSavings], indent: str = "") -> list[str]:
     return [indent + l for l in out]
 
 
+def _points(rows: list[SessionSavings]) -> str:
+    pts = sorted({r.compact_at for r in rows if r.compact_at})
+    return ", ".join(f"~{p // 1000}k" for p in pts) or "unknown"
+
+
 def format_report(rows: list[SessionSavings], cfg: Config, details: bool = False, plan=None) -> str:
     if not rows:
         return ("ctxmage savings: no restores yet in this project. Restores happen after each compact "
@@ -455,6 +471,6 @@ def format_report(rows: list[SessionSavings], cfg: Config, details: bool = False
               f"Auto-compactions avoided: {T.compactions_avoided}. Cold-cache calls: {T.cold_calls}.",
               "$ compact = Claude Code's own summarising call at each compact, estimated (history read "
               "once + summary written); the transcript does not record it.",
-              f"Assumes the same work either way, auto-compact at {cfg.auto_compact_at:.0%} of a "
-              f"{cfg.context_window:,}-token window, and no long-context surcharge (see savings.py)."]
+              f"Assumes the same work either way, auto-compact where your agent's own settings put it "
+              f"({_points(rows)}; ctxmage's own setting excluded), and no long-context surcharge (see savings.py)."]
     return "\n".join(lines)
