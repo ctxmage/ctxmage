@@ -102,7 +102,7 @@ Work as usual. There's nothing to run. Both Claude Code and Codex update the map
 
 After compaction, ctxmage restores relevant context from the map so you can keep working. Your agent can recall earlier details whenever it needs them.
 
-**Setup compacts earlier for you.** Every call after a compact sends less, so the sooner it happens, the bigger the saving. Left alone, Claude Code compacts at about 367k tokens. Setup lowers that to a 200k window (`autoCompactWindow` in Claude Code's settings, `model_auto_compact_token_limit` in Codex's `config.toml`), because the map carries what compaction drops. If you already chose an auto-compact point, setup leaves it alone, and `--remove` takes out only the value setup wrote. Change it any time with `/autocompact` in Claude Code. If the conversation still grows past 200k, for example because you raised the limit, ctxmage shows a hint to run `/compact`. Your conversation stays on screen either way.
+**Setup compacts earlier for you:** at 200k tokens instead of Claude Code's default of about 367k, because the map carries what compaction drops. An auto-compact limit you already set is kept; change it any time with `/autocompact`.
 
 ### Claude Code
 
@@ -165,7 +165,7 @@ Put settings in `<project>/.ctxmage/config.toml`, or set them as `CTXMAGE_<NAME>
 | `nudge_threshold` | `200000` | Conversation size, in tokens, at which the hint appears |
 | `rehydrate_budget` | `2000` | Size of the context a restore adds, in tokens |
 | `restore_file_budget` | `3000` | Size of the fuller restore file Claude can read, in tokens |
-| `compact_window` | `200000` | Auto-compact window setup writes into Claude Code and Codex (whole context, in tokens; at least 100000) |
+| `compact_window` | `200000` | Auto-compact point setup gives Claude Code and Codex, in tokens (at least `100000`) |
 | `build_min_tokens` | `50000` | Skip building until the conversation passes this size; `0` builds from the first turn |
 | `restore_on_compact` | `true` | Add the map's context after every compact |
 | `steer_compact` | `true` | Give the map to `/compact` as instructions for its summary |

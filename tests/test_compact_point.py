@@ -72,7 +72,17 @@ def test_codex(tmp_path):
                                       "model_context_window = 1000000\n")
     assert cp.codex_trigger("gpt-5.6-sol", home) == 900_000        # setup's line ignored; the window counts
     (home / "config.toml").write_text("model_auto_compact_token_limit = 300000\n")
-    assert cp.codex_trigger("gpt-5.6-sol", home) == 300_000
+    assert cp.codex_trigger("gpt-5.6-sol", home) == 244_800
+    assert cp.codex_trigger("openai:gpt-6.2-sol", home) == 300_000
+
+
+def test_codex_baseline_uses_model_metadata(tmp_path):
+    _write(tmp_path / "models_cache.json", {"models": [
+        {"slug": "gpt-6.2-sol", "context_window": 500_000},
+        {"slug": "custom", "context_window": 128_000, "auto_compact_token_limit": 100_000},
+    ]})
+    assert cp.codex_trigger("openai:gpt-6.2-sol", tmp_path) == 450_000
+    assert cp.codex_trigger("openai:custom", tmp_path) == 100_000
 
 
 def test_savings_reports_the_point_it_used(claude, monkeypatch):

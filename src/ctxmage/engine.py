@@ -446,7 +446,7 @@ def nudge(store: Store, cfg: Config, session_id: str, transcript_path: str) -> s
         return (f"ctxmage: this thread is ~{convo // 1000}k tokens (plus ~{base // 1000}k fixed). The map "
                 f"({n} nodes) can replace it with ~{max(1, cfg.rehydrate_budget // 1000)}k: ask Codex to "
                 f"\"reset the context map\" (ctxmage skill), then start a new thread here (it opens with the map), or run "
-                f"/compact (ctxmage restores the map on your next message).")
+                f"/compact (ctxmage restores the map when Codex continues).")
     return (f"ctxmage: this conversation is ~{convo // 1000}k tokens (plus ~{base // 1000}k fixed). The map "
             f"({n} nodes) can replace it with ~{max(1, cfg.rehydrate_budget // 1000)}k: "
             f"run /compact (your conversation stays on screen; ctxmage restores the map after it), "

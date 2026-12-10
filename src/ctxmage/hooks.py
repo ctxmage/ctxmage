@@ -75,7 +75,8 @@ def on_session_start(inp, store, cfg):
         _context("SessionStart", text)
 
 
-# Codex: PostCompact cannot add context, so the restore rides on the next prompt instead
+# SessionStart(compact) restores before the next model request on current Codex.
+# PostCompact marks a fallback for older clients that only restore on the next user prompt.
 RESTORE_DUE = "restore_due.json"
 
 

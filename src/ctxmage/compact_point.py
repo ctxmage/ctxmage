@@ -13,9 +13,9 @@ models, the model's 200k limit on the others (CLAUDE_CODE_DISABLE_1M_CONTEXT=1 m
 the window: the docs give 400k -> ~367k and 1M -> ~967k, and transcripts show 367,2xx on 400k.
 CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (1-100) can only bring it earlier.
 
-Codex. model_auto_compact_token_limit in config.toml is the point itself (unless it is the line
-setup wrote). Otherwise an estimate: 90% of model_context_window, or of the model's window in
-Codex (272k for GPT-5.6, 400k for GPT-5.5).
+Codex. Estimate the normal total-context threshold from the user config and local model cache.
+Codex caps the configured or model-provided threshold at 90% of the model context window.
+Ignore the setting written by ctxmage setup when estimating the baseline.
 """
 
 from __future__ import annotations
@@ -29,8 +29,12 @@ from pathlib import Path
 MARGIN = 33_000            # window -> trigger, Claude Code
 MIN_WINDOW = 100_000
 AUTO_WINDOW = 400_000      # Claude Code's default window on 1M models
-CODEX_SHARE = 0.9          # estimated: Codex compacts near 90% of its window when not told otherwise
-CODEX_WINDOWS = (("gpt-5.5", 400_000), ("gpt-5.6", 272_000), ("gpt-5", 272_000))
+CODEX_WINDOWS = (
+    ("gpt-6.2-sol", 500_000),
+    ("gpt-6.1-sol", 500_000),
+    ("gpt-6.1-terra", 500_000),
+    ("gpt-5.5", 400_000),
+)
 CODEX_DEFAULT_WINDOW = 272_000
 
 
@@ -133,11 +137,19 @@ def codex_trigger(model: str, codex_home: Path | None = None) -> int:
         cfg = tomllib.loads(_OUR_COMPACT.sub("", read_toml_text(home / "config.toml")[0]))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         cfg = {}
-    if tokens(cfg.get(COMPACT_KEY)):
-        return tokens(cfg[COMPACT_KEY])
-    window = tokens(cfg.get("model_context_window")) or next(
-        (w for prefix, w in CODEX_WINDOWS if model.startswith(prefix)), CODEX_DEFAULT_WINDOW)
-    return int(window * CODEX_SHARE)
+    model = model.removeprefix("openai:")
+    models = _read_json(home / "models_cache.json").get("models")
+    metadata = {}
+    if isinstance(models, list):
+        metadata = next((item for item in models
+                         if isinstance(item, dict) and item.get("slug") == model), {})
+    window = (tokens(cfg.get("model_context_window"))
+              or tokens(metadata.get("context_window"))
+              or tokens(metadata.get("max_context_window"))
+              or next((w for prefix, w in CODEX_WINDOWS if model.startswith(prefix)), CODEX_DEFAULT_WINDOW))
+    cap = window * 9 // 10
+    limit = tokens(cfg.get(COMPACT_KEY)) or tokens(metadata.get("auto_compact_token_limit"))
+    return min(limit, cap) if limit is not None else cap
 
 
 def compact_trigger(agent: str, model: str, project_dir: Path | None = None) -> int:

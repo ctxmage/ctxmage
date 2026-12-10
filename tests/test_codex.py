@@ -1,6 +1,8 @@
 """Codex rollout reader (fixture modeled on codex-cli 0.171 rollouts from the VS Code extension)."""
 from pathlib import Path
 
+import pytest
+
 from ctxmage import hooks
 from ctxmage.transcript import api_calls, extract_turns, last_context_tokens, read_new
 from ctxmage.engine import agent_of
@@ -45,7 +47,8 @@ def test_codex_stats_prices_cached_and_uncached_usage(tmp_path):
     assert stats["usd"] == approx((12_000 * 2 + 50_000 * 0.10 + 90 * 10) / 1_000_000)
 
 
-def test_agent_detection_and_postcompact_restore_on_next_prompt(tmp_path, monkeypatch):
+@pytest.mark.parametrize("restore_event", ["SessionStart", "UserPromptSubmit"])
+def test_codex_restores_once_after_compaction(tmp_path, monkeypatch, restore_event):
     assert agent_of("/Users/x/.codex/sessions/2026/11/20/rollout-a.jsonl") == "codex"
     assert agent_of("/Users/x/.claude/projects/p/abc.jsonl") == "claude"
     import io, json, sys
@@ -59,11 +62,11 @@ def test_agent_detection_and_postcompact_restore_on_next_prompt(tmp_path, monkey
     base = {"session_id": "s1", "transcript_path": str(FIX)}
     run("PreCompact", {**base, "trigger": "auto"})
     assert run("PostCompact", {**base, "trigger": "auto"}) == ""
-    out = json.loads(run("UserPromptSubmit", {**base, "prompt": "go on"}))
-    assert out["hookSpecificOutput"]["hookEventName"] == "UserPromptSubmit"
+    restore_input = {"source": "compact"} if restore_event == "SessionStart" else {"prompt": "go on"}
+    out = json.loads(run(restore_event, {**base, **restore_input}))
+    assert out["hookSpecificOutput"]["hookEventName"] == restore_event
     assert "Context map" in out["hookSpecificOutput"]["additionalContext"]
-    assert run("UserPromptSubmit", {**base, "prompt": "again"}) in ("",) or "additionalContext" not in run(
-        "UserPromptSubmit", {**base, "prompt": "again"})
+    assert "additionalContext" not in run("UserPromptSubmit", {**base, "prompt": "again"})
 
 
 def test_split_rollout_preserves_late_evidence_and_tool_context(tmp_path):

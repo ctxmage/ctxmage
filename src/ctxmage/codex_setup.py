@@ -1,10 +1,10 @@
 """Wire ctxmage into OpenAI Codex (CLI, IDE extension, desktop app) on macOS, Linux or Windows.
 
 `ctxmage setup --agent codex` adds user-level hooks to ~/.codex/hooks.json (CODEX_HOME moves it),
-writes the ctxmage skill to ~/.agents/skills/ctxmage/, and lowers the auto-compact point in
-~/.codex/config.toml unless the user already set one. It is safe to re-run, and `--remove` takes
-both out again. Codex runs new or changed hooks only after you trust them (/hooks in the CLI,
-Review hooks in the app).
+writes the ctxmage skill to ~/.agents/skills/ctxmage/, and sets an earlier auto-compact threshold
+(for typical models) in ~/.codex/config.toml unless the user already set one. It is safe to
+re-run, and `--remove` takes all of it out again. Codex runs new or changed hooks only after
+you trust them (/hooks in the CLI, Review hooks in the app).
 
 The hook commands point at whichever copy of ctxmage runs this:
 - a clone or a Claude Code plugin install (it has bin/): its launchers. A Claude marketplace
@@ -215,8 +215,8 @@ def setup(remove: bool = False) -> int:
     print(f"ctxmage: hooks run {hook_command('Stop', root)}")
     if compact == "set":
         from .config import install_compact_tokens
-        print(f"ctxmage: Codex now auto-compacts at {install_compact_tokens() // 1000}k tokens "
-              f"({COMPACT_KEY} in config.toml); the map carries what compaction drops.")
+        print(f"ctxmage: set Codex's auto-compact threshold to {install_compact_tokens():,} tokens "
+              f"({COMPACT_KEY} in config.toml, subject to model caps and config overrides).")
     elif compact == "kept":
         print(f"ctxmage: auto-compact left as you set it ({COMPACT_KEY}).")
     elif compact == "unreadable":
