@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 import venv
+
+REPO = "ctxmage/ctxmage"
 
 
 def install_home() -> Path:
@@ -17,6 +22,28 @@ def install_home() -> Path:
     if os.name == "nt" and os.environ.get("LOCALAPPDATA"):
         return Path(os.environ["LOCALAPPDATA"]) / "ctxmage"
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "ctxmage"
+
+
+def release_source() -> str:
+    """What to install: CTXMAGE_SOURCE if set, else the latest release's archive, else main
+    when GitHub reports no release."""
+    if os.environ.get("CTXMAGE_SOURCE"):
+        return os.environ["CTXMAGE_SOURCE"]
+    try:
+        request = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
+                                         headers={"Accept": "application/vnd.github+json",
+                                                  "User-Agent": "ctxmage-installer"})
+        with urllib.request.urlopen(request, timeout=15) as response:
+            tag = json.load(response)["tag_name"]
+        if not isinstance(tag, str) or not tag:
+            raise ValueError("missing release tag")
+        return f"https://github.com/{REPO}/archive/refs/tags/{tag}.zip"
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return f"https://github.com/{REPO}/archive/refs/heads/main.zip"
+        raise RuntimeError(f"could not look up the latest ctxmage release: {error}") from error
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise RuntimeError(f"could not look up the latest ctxmage release: {error}") from error
 
 
 def usable(python: Path) -> bool:
@@ -42,8 +69,11 @@ def main(argv=None) -> int:
         if not shutil.which("git"):
             parser.error("Claude Code on Windows needs Git for Windows installed")
     root = Path(__file__).resolve().parent
-    source = str(root) if (root / "pyproject.toml").exists() and (root / "src/ctxmage").is_dir() else \
-        "https://github.com/ctxmage/ctxmage/archive/refs/heads/main.zip"
+    try:
+        source = str(root) if (root / "pyproject.toml").exists() and (root / "src/ctxmage").is_dir() else release_source()
+    except RuntimeError as error:
+        print(f"ctxmage: {error}", file=sys.stderr)
+        return 1
     target = install_home() / "venv"
     python = target / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     commands = [

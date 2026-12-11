@@ -15,6 +15,7 @@ A background hook folds every turn (from Codex and from Claude Code) into a map 
 | to focus the next restore | `$CTX focus "<topic>"` (no topic clears it) | Confirm in one line. |
 | to reset a long thread to the map | `$CTX reset "<optional focus>"` | Relay the message in one or two lines and tell them to start a new Codex thread in this workspace now; it opens with the map. Do nothing else. |
 | token stats | `$CTX stats` | Show the output as-is in a code block. |
+| to update ctxmage | `$CTX update` | Show the last lines as-is; if they mention /hooks, tell the user to approve the changed hooks there. |
 | savings | `$CTX savings` | Show it as-is in a code block, then one line naming the biggest saving. |
 
 Recall makes no model call and is read-only apart from its cache in `.ctxmage/`. Prefer it over asking the user when the answer may be in earlier work.

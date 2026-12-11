@@ -289,3 +289,15 @@ def test_claude_setup_reads_settings_saved_with_a_bom(isolated, monkeypatch, pub
     monkeypatch.setattr(setup.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout='[{"name":"ctxmage"}]'))
     assert setup.setup("claude") == 0
     assert json.loads(settings.read_text(encoding="utf-8"))["other"] is True
+
+
+def test_installer_source_override_and_release_lookup_failure(monkeypatch):
+    monkeypatch.setenv("CTXMAGE_SOURCE", "/some/checkout")
+    assert installer.release_source() == "/some/checkout"
+    monkeypatch.delenv("CTXMAGE_SOURCE")
+    monkeypatch.setattr(installer.urllib.request, "urlopen", Mock(side_effect=OSError("offline")))
+    with pytest.raises(RuntimeError, match="offline"):
+        installer.release_source()
+    error = installer.urllib.error.HTTPError("https://api.github.com", 404, "Not Found", None, None)
+    monkeypatch.setattr(installer.urllib.request, "urlopen", Mock(side_effect=error))
+    assert installer.release_source() == "https://github.com/ctxmage/ctxmage/archive/refs/heads/main.zip"

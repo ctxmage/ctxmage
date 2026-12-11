@@ -290,6 +290,8 @@ def main(argv=None) -> int:
     s.add_argument("action", nargs="?", default="status",
                    choices=["status", "show", "send", "off", "on", "detailed", "basic", "reset-id", "forget"])
     sub.add_parser("version", help="the installed edition and version")
+    s = sub.add_parser("update", help="update installer-managed ctxmage and refresh its agent setup")
+    s.add_argument("--dry-run", action="store_true", help="show the steps without running them")
     s = sub.add_parser("setup", help="configure Claude Code, Codex, or both")
     s.add_argument("--agent", choices=("claude", "codex", "both"), required=True)
     s.add_argument("--remove", action="store_true", help="disconnect the selected agents; keep maps and the installed package")
@@ -299,6 +301,9 @@ def main(argv=None) -> int:
     if args.cmd == "version":
         print(version_line())
         return 0
+    if args.cmd == "update":
+        from .updater import update
+        return update(dry_run=args.dry_run)
     if args.cmd == "setup":
         from .agent_setup import setup
         return setup(args.agent, remove=args.remove)
