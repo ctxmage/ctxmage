@@ -96,6 +96,8 @@ Both agents share the same project map. On macOS and Linux, use `python3` if tha
 
 The installer creates an isolated Python environment, backs up the agent configuration files it touches, and prints the backup location. It does not change PATH or shell profiles. For manual commands below, use `ctxmage` if it is already on PATH, or the full Python command printed by the installer. Your agent's hooks and skill use the installed paths automatically.
 
+**To update** to the latest release, run `ctxmage update` (in Claude Code: `/ctxmage:update`).
+
 Add `--dry-run` to preview installation steps without changing anything. If ctxmage is already installed through another package manager, run `ctxmage setup --agent codex` (or `claude` / `both`) to configure it. `ctxmage setup --agent codex --remove` disconnects Codex while keeping the package and project maps; use the corresponding agent name for Claude Code or both.
 
 ## Using it
@@ -119,6 +121,7 @@ To start a fresh conversation instead, run `/ctxmage:map-reset [focus]`, then `/
 | `/ctxmage:map-reset [focus]` | Prepare a fresh start, then run `/clear` |
 | `/ctxmage:map-show` | A short summary of the map's shape and open tasks |
 | `/ctxmage:version` | Which edition and version is installed (also `ctxmage version`) |
+| `/ctxmage:update` | Update to the latest release (also `ctxmage update`) |
 
 ### Codex
 

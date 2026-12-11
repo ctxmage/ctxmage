@@ -1,6 +1,6 @@
 [project]
 name = "ctxmage"
-version = "0.1.0"
+dynamic = ["version"]   # from ctxmage.__version__; .claude-plugin/plugin.json must match (tested)
 description = "A live context map of Claude Code and Codex sessions, used to restore small contexts and save tokens"
 requires-python = ">=3.11"
 license = "Apache-2.0"
@@ -19,6 +19,9 @@ ctxmage-hook = "ctxmage.hooks:main"
 [build-system]
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+version = {attr = "ctxmage.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]

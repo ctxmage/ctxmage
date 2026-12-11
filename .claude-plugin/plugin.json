@@ -1,6 +1,6 @@
 {
   "name": "ctxmage",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Builds a context map in the background and restores a small, relevant context after compaction or a fresh start to save tokens.",
   "keywords": [
     "context",
