@@ -40,8 +40,8 @@ def _finish_turn(inp, store, cfg, event):
                          inp.get("last_assistant_message"), record_session=False)
         store.append_jsonl("hook.log", {"at": time.time(), "event": event, **s})
     if event == "Stop" and AGENT == "claude":
-        from . import fit
-        fit.check_session(store, inp["session_id"], inp["transcript_path"])
+        from . import claude_fit
+        claude_fit.check_session(store, inp["session_id"], inp["transcript_path"])
     if event == "Stop":
         _telemetry(store, cfg, inp)
 
@@ -99,8 +99,8 @@ def on_post_compact(inp, store, cfg):
 def on_user_prompt(inp, store, cfg):
     store.write_json("last_session.json", {"session_id": inp["session_id"], "agent": AGENT,
                                            "transcript_path": inp["transcript_path"], "at": time.time()})
-    from . import fit
-    note = fit.take_note(store, inp["session_id"]) if AGENT == "claude" else None
+    from . import claude_fit, codex_fit
+    note = claude_fit.take_note(store, inp["session_id"]) if AGENT == "claude" else codex_fit.observe(store, inp)
     due = (store.read_json(RESTORE_DUE, {}) or {}).get(inp["session_id"])
     if due is not None:
         _clear_due(store, inp["session_id"])
@@ -117,17 +117,20 @@ def on_user_prompt(inp, store, cfg):
 
 def on_pre_compact(inp, store, cfg):
     if AGENT == "claude":
-        from . import fit
-        if fit.pre_compact(store, inp):
-            # proactive compaction only (fit.futile never blocks near the limit): Claude Code carries on
+        from . import claude_fit
+        if claude_fit.pre_compact(store, inp):
+            # proactive compaction only (claude_fit.futile never blocks near the limit): Claude Code carries on
             _out({"decision": "block", "reason": "ctxmage: compaction can't free room under this "
                   "auto-compact window, because the fixed context fills it; skipped."})
             return
-    engine.note_precompact(store, cfg, inp["session_id"], inp["transcript_path"], inp.get("trigger"))
+    before = engine.note_precompact(store, cfg, inp["session_id"], inp["transcript_path"], inp.get("trigger"))
     # always make the map current before the cut: the restore after the compact reads it
     engine.build(store, cfg, inp["session_id"], inp["transcript_path"], record_session=False)
-    # Codex ignores PreCompact stdout; a custom `/compact <text>` keeps the user's instructions alone
-    if AGENT == "codex" or not cfg.steer_compact or inp.get("custom_instructions"):
+    if AGENT == "codex":
+        from . import codex_fit
+        codex_fit.observe(store, inp, before=before)
+        return
+    if not cfg.steer_compact or inp.get("custom_instructions"):
         return
     sys.stdout.write(engine.compact_instructions(store, cfg)[:9500])
     store.append_jsonl("ledger.jsonl", {"at": time.time(), "kind": "compact_steer",

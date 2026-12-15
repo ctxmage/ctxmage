@@ -8,9 +8,14 @@ See [README.md](README.md) for setup and [TELEMETRY.md](TELEMETRY.md) for the re
 
 If you are a coding agent working on this repository, these rules apply alongside whatever the person you work for asks.
 
-## README.md is the front page
+## Keep README.md and TESTING.md focused on current use
 
-The README is for people deciding whether to use ctxmage and getting it running. It is not a changelog, a design document or a record of discussions.
+Keep release history, migration narratives, individual bug reports and test results in release notes, issues or pull requests. Update the relevant instructions in place. Avoid appending a section for each change.
+
+- README.md helps people decide whether to use ctxmage, install it and use it.
+- TESTING.md helps people choose, run and interpret checks. Include prerequisites, commands and what each check verifies. Put scenario details in the tests.
+
+### README.md is the front page
 
 - Change it only when what a user does or sees changes: a new command, a changed default they would notice, a new requirement.
 - Keep the change to the shortest wording that tells the reader what they need. One sentence is usually enough.

@@ -64,7 +64,7 @@ def _set_claude_window(data: dict, dry_run: bool = False) -> None:
     if chosen:
         print(f"ctxmage: auto-compact left as you set it ({chosen}).")
         return
-    from .fit import FIXED_KEY, recent_fixed, window_for
+    from .claude_fit import FIXED_KEY, recent_fixed, window_for
     fixed = max(recent_fixed(_claude_home() / "projects"), setup_state().get(FIXED_KEY, 0))
     window = window_for(fixed, install_compact_tokens())
     data[WINDOW_KEY] = window

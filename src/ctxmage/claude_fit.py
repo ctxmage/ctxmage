@@ -25,10 +25,10 @@ import os
 from pathlib import Path
 
 from .compact_point import MARGIN, claude_trigger, native_1m
+from .config import MIN_FREE
 
 ROOM = 130_000          # conversation tokens a fitted window leaves before compaction
 AFTER = 15_000          # what a compaction leaves besides the fixed part: summary + restored map
-MIN_FREE = 40_000       # a compaction that frees less than this is not worth a model call
 NEAR_LIMIT = 50_000     # this close to the model's context limit, never block
 STEP = 50_000
 FIXED_KEY = "claude_fixed_tokens"
