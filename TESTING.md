@@ -9,6 +9,12 @@ loaded its hooks; the live layer checks that separately.
 | `python scripts/install_smoke.py --agent both` | Real isolated installation, generated commands, map/evidence/recall/stats, reinstall and removal | Every PR and push to main |
 | `python scripts/live_acceptance.py --agent codex --disposable-machine` | Real installation and agent-triggered hooks producing a map and usage stats | Manually dispatched CI, or a disposable VM |
 
+To check when Codex compacts a conversation, run
+`CTXMAGE_TEST_CODEX_CLI=1 python -m pytest -q tests/test_codex_scope_cli.py`.
+This optional check requires a Codex CLI that supports conversation growth limits
+and permission to open a local socket. It uses temporary homes and a mock server
+without model credentials.
+
 ## Simulated installation smoke test
 
 Run with Python 3.11+ from a checkout. No pytest installation or agent credentials

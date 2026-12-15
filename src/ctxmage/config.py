@@ -74,13 +74,15 @@ def load_config(store_dir: Path) -> Config:
     return cfg
 
 
+MIN_FREE = 40_000  # minimum useful space reclaimed by a compaction, in tokens
 MIN_COMPACT_TOKENS = 100_000   # Claude Code refuses a smaller auto-compact window; Codex gets the same floor
 
 
-def install_compact_tokens() -> int:
+def install_compact_tokens(*, codex: bool = False) -> int:
     """The auto-compact window `ctxmage setup` writes into the agents: compact_window from the
     built-in default, an add-on's default, or CTXMAGE_COMPACT_WINDOW, never below MIN_COMPACT_TOKENS.
-    It counts the whole context, fixed part included (system prompt, tools, CLAUDE.md: often 70k+),
-    so it is not the reset-hint size, which counts only the conversation."""
+    Claude counts total context. Codex counts growth after the carried prefix,
+    so its default excludes the typical 70K prefix."""
     v = os.environ.get("CTXMAGE_COMPACT_WINDOW") or addon_defaults().get("compact_window")
-    return max(MIN_COMPACT_TOKENS, int(v or Config().compact_window))
+    default = 130_000 if codex else Config().compact_window
+    return max(MIN_COMPACT_TOKENS, int(v or default))

@@ -52,7 +52,8 @@ def setup(agent: str, remove: bool = False, dry_run: bool = False) -> int:
         print("ctxmage: Claude Code CLI is not on PATH; install it first.")
         return 1
     if dry_run:
-        # Reads only: no backup, no commands, no writes.
+        # No backup and no writes. Codex setup may run `codex` once, in a temporary home, to
+        # check which compaction settings it supports.
         if agent in ("claude", "both"):
             from .claude_setup import setup as setup_claude
             setup_claude(remove, dry_run=True)

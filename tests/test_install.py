@@ -203,6 +203,7 @@ def test_setup_cli_dispatches_without_opening_project_store(monkeypatch):
 
 @pytest.fixture
 def public_defaults(monkeypatch):
+    monkeypatch.setattr(codex_setup, "supports_body_scope", lambda: True)
     from ctxmage import config
     monkeypatch.setattr(config, "addon_defaults", lambda: {})   # no add-on, whatever is installed
     monkeypatch.delenv("CTXMAGE_COMPACT_WINDOW", raising=False)
@@ -254,9 +255,9 @@ def test_codex_compact_limit_goes_before_tables_and_respects_the_user(tmp_path, 
     assert codex_setup.write_compact_limit(cfg) == "set"
     import tomllib
     data = tomllib.loads(cfg.read_text())
-    assert data["model_auto_compact_token_limit"] == 200_000 and "model_auto_compact_token_limit" not in data["profiles"]["fast"]
+    assert data["model_auto_compact_token_limit"] == 130_000 and "model_auto_compact_token_limit" not in data["profiles"]["fast"]
     assert codex_setup.write_compact_limit(cfg) == "set"           # idempotent: one line, not two
-    assert cfg.read_text().count("model_auto_compact_token_limit") == 1
+    assert cfg.read_text().count("model_auto_compact_token_limit =") == 1
     assert codex_setup.write_compact_limit(cfg, remove=True) == "removed"
     assert cfg.read_text() == 'model = "gpt-5.6"\n\n[profiles.fast]\nmodel = "gpt-5.6-luna"\n'
     cfg.write_text("model_auto_compact_token_limit = 300000\n")
@@ -265,7 +266,7 @@ def test_codex_compact_limit_goes_before_tables_and_respects_the_user(tmp_path, 
     assert cfg.read_text() == "model_auto_compact_token_limit = 300000\n"
     missing = tmp_path / "new" / "config.toml"
     assert codex_setup.write_compact_limit(missing) == "set"
-    assert tomllib.loads(missing.read_text())["model_auto_compact_token_limit"] == 200_000
+    assert tomllib.loads(missing.read_text())["model_auto_compact_token_limit"] == 130_000
 
 
 def test_codex_compact_limit_keeps_windows_line_ends_and_bom(tmp_path, public_defaults):
@@ -275,7 +276,7 @@ def test_codex_compact_limit_keeps_windows_line_ends_and_bom(tmp_path, public_de
     assert codex_setup.write_compact_limit(cfg) == "set"
     raw = cfg.read_bytes()
     assert raw.startswith("\ufeff".encode("utf-8")) and b"\n" not in raw.replace(b"\r\n", b"")
-    assert b"model_auto_compact_token_limit = 200000" in raw
+    assert b"model_auto_compact_token_limit = 130000" in raw
     from ctxmage import compact_point
     assert compact_point.codex_trigger("gpt-5.6-sol", tmp_path) == int(272_000 * 0.9)   # setup's line ignored
     assert codex_setup.write_compact_limit(cfg, remove=True) == "removed"
@@ -320,5 +321,5 @@ def test_setup_dry_run_lists_changes_and_changes_nothing(isolated, monkeypatch, 
     assert 'add to permissions.allow: "Bash(ctxmage:*)"' in out
     assert "set env.CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS" in out and "plugin install ctxmage@ctxmage" in out
     assert "add to hooks.Stop" in out and "SKILL.md: create" in out
-    assert "model_auto_compact_token_limit = 200000" in out
+    assert "model_auto_compact_token_limit = 130000" in out
 

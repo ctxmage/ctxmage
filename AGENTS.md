@@ -8,13 +8,21 @@ See [README.md](README.md) for setup and [TELEMETRY.md](TELEMETRY.md) for the re
 
 If you are a coding agent working on this repository, these rules apply alongside whatever the person you work for asks.
 
-## README.md is the front page
+## Keep README.md, TESTING.md and TELEMETRY.md focused on current use
 
-The README is for people deciding whether to use ctxmage and getting it running. It is not a changelog, a design document or a record of discussions.
+Keep release history, migration narratives, individual bug reports and test results in release notes, issues or pull requests. Update the relevant instructions in place. Avoid appending a section for each change.
+
+- README.md helps people decide whether to use ctxmage, install it and use it.
+- TESTING.md helps people choose, run and interpret checks. Include prerequisites, commands and what each check verifies. Put scenario details in the tests.
+- TELEMETRY.md explains what ctxmage sends, when it sends reports, what stays private and how users can inspect reports or opt out.
+
+### README.md is the front page
 
 - Change it only when what a user does or sees changes: a new command, a changed default they would notice, a new requirement.
 - Keep the change to the shortest wording that tells the reader what they need. One sentence is usually enough.
 - Put how something works in the code's docstrings, and why it changed in the commit message or pull request.
 - Do not add benchmark results, internal mechanics, other agents' configuration keys, or notes on edge cases unless a user has to act on them.
 
-[TELEMETRY.md](TELEMETRY.md) and [telemetry/schema.json](telemetry/schema.json) are a promise to users: change them only together with the code that sends the report, and say so in the pull request.
+### Keep telemetry documentation in sync
+
+Change [TELEMETRY.md](TELEMETRY.md) and [telemetry/schema.json](telemetry/schema.json) only together with the code that sends the report. Describe those changes in the pull request.

@@ -338,12 +338,13 @@ MINIMAL_PREAMBLE = ("The compact summary above is deliberately a single sentence
                     "exact values, file states, decisions); do not guess or ask the user first.\n\n")
 
 
-def note_precompact(store: Store, cfg: Config, session_id: str, transcript_path: str, trigger: str | None) -> None:
+def note_precompact(store: Store, cfg: Config, session_id: str, transcript_path: str, trigger: str | None) -> int:
     """PreCompact: remember the context size the compaction is about to drop."""
     ctx = last_context_tokens(tail_entries(transcript_path))
     notes = store.read_json(PRECOMPACT, {}) or {}
     notes[session_id] = {"ctx_before": ctx, "at": time.time(), "trigger": trigger}
     store.write_json(PRECOMPACT, notes)
+    return ctx
 
 
 def restore_after_compact(store: Store, cfg: Config, session_id: str, transcript_path: str | None,

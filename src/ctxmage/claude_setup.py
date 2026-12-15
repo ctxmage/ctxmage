@@ -64,11 +64,13 @@ def _set_claude_window(data: dict, dry_run: bool = False) -> None:
     if chosen:
         print(f"ctxmage: auto-compact left as you set it ({chosen}).")
         return
-    window = install_compact_tokens()
+    from .claude_fit import FIXED_KEY, recent_fixed, window_for
+    fixed = max(recent_fixed(_claude_home() / "projects"), setup_state().get(FIXED_KEY, 0))
+    window = window_for(fixed, install_compact_tokens())
     data[WINDOW_KEY] = window
     if dry_run:
         return
-    save_setup_state({**setup_state(), "claude_" + WINDOW_KEY: window})
+    save_setup_state({**setup_state(), "claude_" + WINDOW_KEY: window, FIXED_KEY: fixed})
     print(f"ctxmage: Claude Code now auto-compacts at a {window // 1000}k window instead of its 400k default; "
           f"the map carries what compaction drops. Change it with /autocompact.")
 
