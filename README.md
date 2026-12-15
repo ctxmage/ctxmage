@@ -110,7 +110,7 @@ Setup keeps any auto-compact limit you've already set.
 
 ### Claude Code
 
-Setup adjusts the compaction window to leave room for conversation. Use `/autocompact` to choose your own window.
+Setup leaves room for conversation by adjusting the compaction window. Use `/autocompact` to set it yourself.
 
 To start a fresh conversation instead, run `/ctxmage:map-reset [focus]`, then `/clear`. The new conversation opens with the map's context instead of a summary.
 
@@ -172,7 +172,7 @@ Put settings in `<project>/.ctxmage/config.toml`, or set them as `CTXMAGE_<NAME>
 | `nudge_threshold` | `200000` | Conversation size, in tokens, at which the hint appears |
 | `rehydrate_budget` | `2000` | Size of the context a restore adds, in tokens |
 | `restore_file_budget` | `3000` | Size of the fuller restore file Claude can read, in tokens |
-| `compact_window` | Claude Code `200000`, Codex `130000` | Starting window for Claude Code or conversation growth limit for supported Codex clients. Set via `CTXMAGE_COMPACT_WINDOW` before setup (minimum `100000` tokens) |
+| `compact_window` | Claude Code `200000`, Codex `130000` | Claude Code counts the whole context. Supported Codex clients count conversation growth. Set `CTXMAGE_COMPACT_WINDOW` before setup (minimum `100000` tokens). |
 | `build_min_tokens` | `50000` | Skip building until the conversation passes this size; `0` builds from the first turn |
 | `restore_on_compact` | `true` | Add the map's context after every compact |
 | `steer_compact` | `true` | Give the map to `/compact` as instructions for its summary |
