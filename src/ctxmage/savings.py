@@ -54,6 +54,7 @@ class SessionSavings:
     cold_calls: int = 0                   # calls that missed the cache
     compact_at: int = 0                   # where the agent would have auto-compacted without the map
     note: str = ""
+    model_usage: dict = field(default_factory=dict)
     per_call: list[dict] = field(default_factory=list)
 
     @property
@@ -72,6 +73,24 @@ def _price(c: Call, model: str) -> float:
                         output_tokens=c.output_tokens) or 0.0
 
 
+def _record_call(out: dict, call: Call, extra: int, actual: float, without: float) -> None:
+    # Group by observed model, never the fallback used for pricing.
+    usage = out["model_usage"].setdefault(call.model or "", {
+        "calls": 0, "tokens_with": 0, "tokens_without": 0, "output_tokens": 0,
+        "usd_with": 0.0, "usd_without": 0.0,
+    })
+    usage["calls"] += 1
+    usage["output_tokens"] += call.output_tokens
+    usage["tokens_with"] += call.context_tokens
+    usage["tokens_without"] += call.context_tokens + extra
+    usage["usd_with"] += actual
+    usage["usd_without"] += without
+    out["tokens_actual"] += call.context_tokens
+    out["tokens_without"] += call.context_tokens + extra
+    out["usd_actual"] += actual
+    out["usd_without"] += without
+
+
 def replay(calls: list[Call], ctx_before: int, cfg: Config, model_default: str,
            compact_at: int | None = None) -> dict:
     """Core counterfactual over one session's calls. `compact_at`: where the agent would have
@@ -80,12 +99,10 @@ def replay(calls: list[Call], ctx_before: int, cfg: Config, model_default: str,
     side = [c for c in calls if c.sidechain]
     out = {"calls": len(calls), "tokens_actual": 0, "tokens_without": 0, "usd_actual": 0.0,
            "usd_without": 0.0, "compactions_avoided": 0, "cold_calls": 0, "dropped": 0, "per_call": [],
-           "compact_at": 0}
-    if not main:
-        return out
-    c0 = main[0].context_tokens
-    extra = out["dropped"] = max(0, ctx_before - c0)
-    if compact_at is None:
+           "compact_at": 0, "model_usage": {}}
+    c0 = main[0].context_tokens if main else 0
+    extra = out["dropped"] = max(0, ctx_before - c0) if main else 0
+    if compact_at is None and main:
         compact_at = cfg.compact_at or compact_trigger("claude", main[0].model or model_default)
     out["compact_at"] = compact_at
     for i, c in enumerate(main):
@@ -107,18 +124,12 @@ def replay(calls: list[Call], ctx_before: int, cfg: Config, model_default: str,
             else:
                 one_h = extra if c.cache_write_1h else 0
                 without += PRICING.cost(model, cache_write=extra, cache_write_1h=one_h) or 0.0
-        out["tokens_actual"] += c.context_tokens
-        out["tokens_without"] += c.context_tokens + extra
-        out["usd_actual"] += actual
-        out["usd_without"] += without
+        _record_call(out, c, extra, actual, without)
         out["per_call"].append({"i": i, "t": c.timestamp, "ctx": c.context_tokens, "ctx_without": c.context_tokens + extra,
                                 "warm": warm, "usd": round(actual, 5), "usd_without": round(without, 5)})
     for c in side:
         p = _price(c, c.model or model_default)
-        out["tokens_actual"] += c.context_tokens
-        out["tokens_without"] += c.context_tokens
-        out["usd_actual"] += p
-        out["usd_without"] += p
+        _record_call(out, c, 0, p, p)
     return out
 
 
@@ -179,6 +190,7 @@ def project_savings(store: Store, cfg: Config) -> list[SessionSavings]:
         agent = "codex" if transcript_codex.is_codex(entries) else "claude"
         at = cfg.compact_at or compact_trigger(agent, model, store.dir.parent)
         r = replay(calls, rh.get("ctx_before", 0), cfg, cfg.main_model, compact_at=at)
+        s.model_usage = r["model_usage"]
         s.compact_at = at
         s.calls, s.dropped_tokens = r["calls"], r["dropped"]
         s.tokens_actual, s.tokens_without = r["tokens_actual"], r["tokens_without"]

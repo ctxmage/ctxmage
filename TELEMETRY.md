@@ -29,9 +29,10 @@ There is no timer: the report goes out with the first turn of a later day, in an
 The full list is [telemetry/schema.json](telemetry/schema.json). The server rejects any field that isn't in it.
 
 - **A random install ID.** It is made on first run, and nothing about your machine, account or project goes into it. `ctxmage telemetry reset-id` replaces it.
-- **Environment Setup:** ctxmage version, agent (Claude Code or Codex), builder, backend, plan type (subscription, API or unknown), OS family, and the main model's family (for example "opus", not the exact model).
+- **Your setup:** ctxmage version, agent, builder, backend, plan type and operating system family.
 - **A daily check-in** for each day ctxmage was used: the date (no time of day) and counts of sessions, restores and recalls.
-- **One record per restore,** once it is finished. It holds the figures `ctxmage savings` shows for that restore: which restore it was in its session (first, second, ...), calls after it, tokens and API-price cost with and without ctxmage, map-building and compaction cost, compactions avoided, and cold-cache calls. It also holds the rough size of the history replaced and of the map (in bands, not exact numbers), and how many recalls followed.
+- **Savings per restore:** the token and cost estimates from `ctxmage savings`, rough sizes of the map and replaced history, and counts of recalls, cache misses and avoided compactions.
+- **Model usage per restore:** calls, input and output tokens, and estimated API costs by model, including subagent calls. Only public model IDs listed in the schema are sent. Other models are grouped by family, “other” or “unknown”.
 
 ## Detailed reports (opt-in)
 

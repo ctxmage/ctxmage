@@ -63,6 +63,44 @@ def _validate(body):
     jsonschema.validate(body, SCHEMA)
 
 
+def test_observed_models_share_one_restore(env):
+    tmp_path, sent = env
+    store, path = _restored_project(tmp_path)
+    rows = [json.loads(line) for line in Path(path).read_text().splitlines()]
+    rows[0]["message"]["model"] = "claude-sonnet-5-5"
+    rows[1]["message"]["model"] = "claude-sonnet-5-5"
+    rows[1]["isSidechain"] = True
+    rows[2]["message"]["model"] = SECRET
+    del rows[3]["message"]["model"]
+    Path(path).write_text("".join(json.dumps(row) + "\n" for row in rows))
+    T.mark_notice_shown()
+    now = time.time()
+    T.tick(store, Config(), "NEW-session", path, now=now)
+    T.tick(store, Config(), "NEW-session", path, now=now + 2 * 86400)
+    body = sent[0][1]
+    _validate(body)
+    assert SECRET not in json.dumps(body)
+    events = {e["type"]: e for e in body["events"]}
+    assert events["checkin"]["setup"]["model_family"] == "unknown"
+    restore = events["restore"]
+    assert restore["setup"]["model_family"] == "mixed"
+    usage = {u["model"]: u for u in restore["model_usage"]}
+    assert {k: v["calls"] for k, v in usage.items()} == {
+        "claude-sonnet-5-5": 2, "claude-opus-5-5": 8, "unknown": 1, "other": 1}
+    assert usage["claude-sonnet-5-5"]["output_tokens"] == 200
+    for key in ("tokens_with", "tokens_without", "usd_with", "usd_without"):
+        assert sum(u[key] for u in usage.values()) == pytest.approx(restore[key], abs=0.00005)
+
+
+def test_codex_versions_are_distinct_within_gpt():
+    family, usage = T.model_breakdown({
+        "openai:gpt-6.2-sol": {"calls": 1, "usd_with": 0, "usd_without": 0},
+        "openai:gpt-6.2-astra": {"calls": 2, "usd_with": 0, "usd_without": 0},
+    })
+    assert family == "gpt"
+    assert [u["model"] for u in usage] == ["gpt-6.2-sol", "gpt-6.2-astra"]
+
+
 @pytest.mark.parametrize("level", ["basic", "detailed"])
 def test_report_matches_schema_and_carries_nothing_from_the_work(env, level):
     tmp_path, sent = env
