@@ -39,6 +39,9 @@ def _finish_turn(inp, store, cfg, event):
         s = engine.build(store, cfg, inp["session_id"], inp["transcript_path"],
                          inp.get("last_assistant_message"), record_session=False)
         store.append_jsonl("hook.log", {"at": time.time(), "event": event, **s})
+    if event == "Stop" and AGENT == "claude":
+        from . import fit
+        fit.check_session(store, inp["session_id"], inp["transcript_path"])
     if event == "Stop":
         _telemetry(store, cfg, inp)
 
@@ -54,9 +57,10 @@ def _telemetry(store, cfg, inp):
         store.append_jsonl("hook.log", {"at": time.time(), "event": "telemetry", "result": result})
 
 
-def _context(event, text):
+def _context(event, text, note=None):
+    msg = f"ctxmage: restored context from the map ({len(text)} chars)."
     _out({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text},
-          "systemMessage": f"ctxmage: restored context from the map ({len(text)} chars)."})
+          "systemMessage": msg + (" " + note if note else "")})
 
 
 def on_session_start(inp, store, cfg):
@@ -95,20 +99,30 @@ def on_post_compact(inp, store, cfg):
 def on_user_prompt(inp, store, cfg):
     store.write_json("last_session.json", {"session_id": inp["session_id"], "agent": AGENT,
                                            "transcript_path": inp["transcript_path"], "at": time.time()})
+    from . import fit
+    note = fit.take_note(store, inp["session_id"]) if AGENT == "claude" else None
     due = (store.read_json(RESTORE_DUE, {}) or {}).get(inp["session_id"])
     if due is not None:
         _clear_due(store, inp["session_id"])
         if time.time() - due < engine.PENDING_TTL_S * 4:
             text = engine.restore_after_compact(store, cfg, inp["session_id"], inp.get("transcript_path"), agent=AGENT)
             if text:
-                _context("UserPromptSubmit", text)
+                _context("UserPromptSubmit", text, note)
                 return
     msg = engine.nudge(store, cfg, inp["session_id"], inp["transcript_path"])
+    msg = "\n".join(m for m in (note, msg) if m)
     if msg:
         _out({"systemMessage": msg})
 
 
 def on_pre_compact(inp, store, cfg):
+    if AGENT == "claude":
+        from . import fit
+        if fit.pre_compact(store, inp):
+            # proactive compaction only (fit.futile never blocks near the limit): Claude Code carries on
+            _out({"decision": "block", "reason": "ctxmage: compaction can't free room under this "
+                  "auto-compact window, because the fixed context fills it; skipped."})
+            return
     engine.note_precompact(store, cfg, inp["session_id"], inp["transcript_path"], inp.get("trigger"))
     # always make the map current before the cut: the restore after the compact reads it
     engine.build(store, cfg, inp["session_id"], inp["transcript_path"], record_session=False)

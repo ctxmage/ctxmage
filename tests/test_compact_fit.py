@@ -43,14 +43,16 @@ def configure_claude():
 
 
 class ClaudeCode:
-    def __init__(self, project, fixed, monkeypatch, name="S1"):
+    def __init__(self, project, fixed, monkeypatch, name="S1", live_reload=False):
         self.project, self.fixed, self.mp, self.sid = project, fixed, monkeypatch, name
+        self.live_reload = live_reload
         self.path = project / f"{name}.jsonl"
         self.path.write_text("")
         self.entries, self.conv, self.n = [], 0, 0
         # read once, at session start: the docs don't say a running session picks up a new window
         self.trigger = compact_point.claude_trigger(MODEL, project, ours=-1)
         self.compactions = self.blocked = 0
+        self.messages = []
 
     def _write(self, *entries):
         self.entries += entries
@@ -80,6 +82,8 @@ class ClaudeCode:
                                            "cache_creation_input_tokens": 1000, "output_tokens": 300}}})
 
     def _compact_if_due(self):
+        if self.live_reload:
+            self.trigger = compact_point.claude_trigger(MODEL, self.project, ours=-1)
         in_a_row = 0
         while self.fixed + self.conv >= self.trigger:
             reactive = self.fixed + self.conv >= LIMIT - 20_000
@@ -111,6 +115,7 @@ class ClaudeCode:
         restored = self._hook("UserPromptSubmit", prompt=f"Step {i}")
         self.conv += TURN + len(restored) // 4
         self._call(f"Changed module {i}; tests pass.")
+        self.messages.append(restored)
         self._hook("Stop")
         self._compact_if_due()
 
@@ -130,15 +135,53 @@ def project(tmp_path, monkeypatch):
     return p
 
 
-def test_heavy_fixed_context_never_thrashes(project, monkeypatch):
+@pytest.mark.parametrize("live_reload", [False, True])
+def test_heavy_fixed_context_never_thrashes(project, monkeypatch, live_reload):
     configure_claude()
-    first = ClaudeCode(project, 275_000, monkeypatch).run(30)
+    # 40 turns: past the model's 1M limit, where compaction must be allowed to run
+    first = ClaudeCode(project, 275_000, monkeypatch, live_reload=live_reload).run(40)
+    assert first.compactions >= 1
     # the next session starts with a window that leaves real room for the conversation
     second = ClaudeCode(project, 275_000, monkeypatch, name="S2")
     assert second.trigger >= 275_000 + 100_000
     second.run(30)
     assert second.blocked == 0 and second.compactions >= 1
-    assert first.compactions + first.blocked >= 1
+
+
+def test_the_user_is_told_once_what_the_fixed_context_is(project, monkeypatch):
+    configure_claude()
+    session = ClaudeCode(project, 275_000, monkeypatch).run(10)
+    told = [m for m in session.messages if "with every request" in m]
+    assert len(told) == 1
+    assert "about 295K tokens" in told[0] and "raised from 200K to 500K" in told[0]
+
+
+def test_setup_sizes_the_window_from_recent_sessions(project, monkeypatch):
+    configure_claude()
+    assert compact_point.claude_trigger(MODEL, project, ours=-1) == 167_000
+    ClaudeCode(project, 275_000, monkeypatch)   # a recorded session...
+    log = _claude_home() / "projects" / "p" / "old.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text((project / "S1.jsonl").read_text() + json.dumps(
+        {"type": "assistant", "uuid": "a", "message": {"id": "m", "model": MODEL, "content": [],
+         "usage": {"input_tokens": 1, "cache_read_input_tokens": 280_000, "output_tokens": 1}}}) + "\n")
+    from ctxmage.claude_setup import save_setup_state
+    save_setup_state({})
+    (_claude_home() / "settings.json").unlink()
+    configure_claude()                           # ...is seen by a fresh setup
+    assert compact_point.claude_trigger(MODEL, project, ours=-1) == 450_000 - 33_000
+
+
+def test_a_window_the_user_chose_is_never_raised(project, monkeypatch):
+    configure_claude()
+    settings = _claude_home() / "settings.json"
+    data = json.loads(settings.read_text())
+    data["modelSettings"] = {MODEL: {"autoCompactWindow": 200_000}}   # what /autocompact writes
+    settings.write_text(json.dumps(data))
+    session = ClaudeCode(project, 275_000, monkeypatch).run(12)
+    assert json.loads(settings.read_text())["modelSettings"] == {MODEL: {"autoCompactWindow": 200_000}}
+    assert session.blocked >= 1                  # still no thrash: useless compactions are skipped
+    assert not any("raised" in m for m in session.messages)
 
 
 def test_typical_fixed_context_keeps_the_200k_window(project, monkeypatch):
