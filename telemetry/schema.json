@@ -137,9 +137,11 @@
             "haiku",
             "gpt",
             "gemini",
-            "other"
+            "other",
+            "unknown",
+            "mixed"
           ],
-          "description": "of the main agent's model, not its exact name"
+          "description": "Observed call families for the restore; unknown for daily activity."
         }
       }
     },
@@ -298,6 +300,76 @@
         },
         "detail": {
           "$ref": "#/$defs/restore_detail"
+        },
+        "model_usage": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 27,
+          "description": "Observed calls by public model or family. Input tokens and call costs with and without the map exclude shared restore overhead.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "model",
+              "calls",
+              "tokens_with",
+              "tokens_without",
+              "output_tokens",
+              "usd_with",
+              "usd_without"
+            ],
+            "properties": {
+              "model": {
+                "enum": [
+                  "claude-opus-5-5",
+                  "claude-sonnet-5-5",
+                  "claude-haiku-5-5",
+                  "gpt-6.2-astra",
+                  "gpt-6.2-sol",
+                  "gpt-6.1-sol",
+                  "gpt-6.1-terra",
+                  "gpt-6-astra",
+                  "gpt-6-sol",
+                  "gpt-6-luna",
+                  "gpt-5.6-sol",
+                  "gpt-5.6-terra",
+                  "gpt-5.6-luna",
+                  "gpt-5.5",
+                  "gpt-5.4",
+                  "gpt-5.3-codex",
+                  "gpt-5-mini",
+                  "gpt-5",
+                  "gemini-3.5-flash-lite",
+                  "fable",
+                  "opus",
+                  "sonnet",
+                  "haiku",
+                  "gpt",
+                  "gemini",
+                  "other",
+                  "unknown"
+                ]
+              },
+              "calls": {
+                "$ref": "#/$defs/count"
+              },
+              "tokens_with": {
+                "$ref": "#/$defs/count"
+              },
+              "tokens_without": {
+                "$ref": "#/$defs/count"
+              },
+              "output_tokens": {
+                "$ref": "#/$defs/count"
+              },
+              "usd_with": {
+                "$ref": "#/$defs/usd"
+              },
+              "usd_without": {
+                "$ref": "#/$defs/usd"
+              }
+            }
+          }
         }
       }
     },

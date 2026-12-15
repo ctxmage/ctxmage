@@ -177,12 +177,58 @@ def os_family() -> str:
 
 
 def model_family(model: str) -> str:
-    m = (model or "").lower()
+    m = (model or "").lower().split(":")[-1]
+    if not m:
+        return "unknown"
     return next((f for f in ("fable", "opus", "sonnet", "haiku", "gemini") if f in m),
                 "gpt" if ("gpt" in m or re.match(r"^o\d", m)) else "other")
 
 
-def setup(cfg, agent: str, model: str) -> dict:
+# Keep this public vocabulary in sync with the schema. Never send custom deployment names.
+PUBLIC_MODELS = {
+    "claude-opus-5-5",
+    "claude-sonnet-5-5",
+    "claude-haiku-5-5",
+    "gpt-6.2-astra",
+    "gpt-6.2-sol",
+    "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-astra",
+    "gpt-6-sol",
+    "gpt-6-luna",
+    "gpt-5.6-sol",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.5",
+    "gpt-5.4",
+    "gpt-5.3-codex",
+    "gpt-5-mini",
+    "gpt-5",
+    "gemini-3.5-flash-lite",
+}
+
+
+def model_breakdown(usage: dict) -> tuple[str, list[dict]]:
+    from .pricing import _bedrock_base_id
+
+    groups = {}
+    families = set()
+    for raw, counts in usage.items():
+        name = _bedrock_base_id(raw.split(":")[-1].lower())
+        family = model_family(name)
+        families.add(family)
+        label = name if name in PUBLIC_MODELS else family
+        group = groups.setdefault(label, {"model": label})
+        for key, value in counts.items():
+            group[key] = group.get(key, 0) + value
+    for group in groups.values():
+        for key in ("usd_with", "usd_without"):
+            group[key] = round(group[key], 8)
+    family = "mixed" if len(families) > 1 else next(iter(families), "unknown")
+    return family, list(groups.values())
+
+
+def setup(cfg, agent: str, family: str = "unknown") -> dict:
     from . import billing
     from .backends import backend_for
     from .builders import builder_for
@@ -196,7 +242,7 @@ def setup(cfg, agent: str, model: str) -> dict:
         backend = "local"
     return {"version": __version__, "agent": agent if agent in ("claude", "codex") else "claude",
             "builder": builder, "backend": backend if backend in ("local", "graphctx") else "other",
-            "plan": billing.detect(cfg.plan, agent).kind, "model_family": model_family(model)}
+            "plan": billing.detect(cfg.plan, agent).kind, "model_family": family}
 
 
 def _key(state: dict, table: str, name: str) -> str:
@@ -266,13 +312,15 @@ def restore_events(store, cfg, state: dict, now: float | None = None, commit: bo
         window = [t for t in recalls if at <= t < end]
         tenth = next((_epoch(c.get("t", "")) for c in row.per_call[9:10]), None) or end
         agent = engine.agent_of(rh.get("transcript_path"))
-        su = setup(cfg, agent, cfg.main_model)
+        family, usage = model_breakdown(row.model_usage)
+        su = setup(cfg, agent, family)
         if rh.get("backend"):   # the backend that made this restore, not today's
             su["backend"] = rh["backend"] if rh["backend"] in ("local", "graphctx") else "other"
         ev = {"type": "restore", "id": str(uuid.uuid4()), "day": day_of(at), "setup": su,
               "mode": row.mode, "nth_in_session": 1 + sum(1 for r in rehydrates[:i] if r.get("session") == rh.get("session")),
               "context_dropped": tokens_band(row.dropped_tokens), "restored_tokens": int(row.restored_tokens),
               "map_nodes": size_band(int(rh.get("map_nodes", 0))), "calls_after": row.calls,
+              "model_usage": usage,
               "cold_calls": row.cold_calls, "compactions_avoided": row.compactions_avoided,
               "tokens_with": row.tokens_actual, "tokens_without": row.tokens_without,
               "usd_with": round(row.usd_actual + row.usd_map + row.usd_compact, 4),
@@ -364,7 +412,7 @@ def daily_events(state: dict, cfg, now: float | None = None) -> tuple[list[dict]
             continue
         a = act[day]
         counts = [_counts_for(p, day) for p in a["projects"]]
-        ev = {"type": "checkin", "day": day, "setup": setup(cfg, a.get("agent", "claude"), cfg.main_model),
+        ev = {"type": "checkin", "day": day, "setup": setup(cfg, a.get("agent", "claude")),
               "os": os_family(), "sessions": len(a["sessions"]),
               "restores": sum(c[0] for c in counts), "recalls": sum(c[1] for c in counts),
               "projects": size_band(len(a["projects"]))}
