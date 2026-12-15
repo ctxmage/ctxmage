@@ -1,0 +1,56 @@
+name: release
+
+# Push a tag vX.Y.Z (matching ctxmage.__version__ and .claude-plugin/plugin.json) to publish a
+# release: a wheel, an sdist, SHA256SUMS for both, and a build-provenance attestation for each,
+# which anyone can check with `gh attestation verify <file> --repo ctxmage/ctxmage`.
+# install.py and `ctxmage update` install the wheel only if it matches SHA256SUMS.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write       # create the release and upload its files
+  id-token: write       # sign the attestation
+  attestations: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Tag, package and plugin versions agree
+        run: |
+          v=$(python -c 'import sys; sys.path.insert(0, "src"); import ctxmage; print(ctxmage.__version__)')
+          test "v$v" = "$GITHUB_REF_NAME"
+          python - "$v" <<'PY'
+          import json, sys
+          v = sys.argv[1]
+          assert json.load(open(".claude-plugin/plugin.json"))["version"] == v, "plugin.json version"
+          ref = json.load(open(".claude-plugin/marketplace.json"))["plugins"][0]["source"]["ref"]
+          assert ref == "v" + v, "marketplace.json ref"
+          PY
+      - name: Test
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pytest -q
+      - name: Build
+        run: |
+          python -m pip install build
+          python -m build
+          cd dist && sha256sum ctxmage-* > SHA256SUMS && cat SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist/ctxmage-*"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+          fi

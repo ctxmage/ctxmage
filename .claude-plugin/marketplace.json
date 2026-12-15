@@ -6,7 +6,11 @@
   "plugins": [
     {
       "name": "ctxmage",
-      "source": "./",
+      "source": {
+        "source": "github",
+        "repo": "ctxmage/ctxmage",
+        "ref": "v0.3.0"
+      },
       "description": "Builds a context map in the background and restores a small, relevant context after compaction or a fresh start to save tokens."
     }
   ]

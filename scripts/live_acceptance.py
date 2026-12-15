@@ -107,6 +107,11 @@ def acceptance(root: Path, agent: str, *, interactive=False, agent_cli=None, log
     print(f"[info] {version}; test files: {root}", flush=True)
     source = root / "source checkout"
     copy_source(ROOT, source)
+    # The public marketplace pins the plugin to a release tag; this run tests the checkout itself.
+    market = source / ".claude-plugin" / "marketplace.json"
+    listing = json.loads(market.read_text(encoding="utf-8"))
+    listing["plugins"][0]["source"] = "./"
+    market.write_text(json.dumps(listing, indent=2) + "\n", encoding="utf-8")
     if agent == "claude":
         if os.name == "nt":
             env["CLAUDE_CODE_GIT_BASH_PATH"] = bash_in(env)

@@ -292,9 +292,11 @@ def main(argv=None) -> int:
     sub.add_parser("version", help="the installed edition and version")
     s = sub.add_parser("update", help="update installer-managed ctxmage and refresh its agent setup")
     s.add_argument("--dry-run", action="store_true", help="show the steps without running them")
+    s.add_argument("--version", help="install this release of the package (e.g. v0.3.0) instead of the latest")
     s = sub.add_parser("setup", help="configure Claude Code, Codex, or both")
     s.add_argument("--agent", choices=("claude", "codex", "both"), required=True)
     s.add_argument("--remove", action="store_true", help="disconnect the selected agents; keep maps and the installed package")
+    s.add_argument("--dry-run", action="store_true", help="list every file and setting this would change, and change nothing")
     args = ap.parse_args(argv)
     from .hooks import utf8_stdio
     utf8_stdio()
@@ -303,10 +305,10 @@ def main(argv=None) -> int:
         return 0
     if args.cmd == "update":
         from .updater import update
-        return update(dry_run=args.dry_run)
+        return update(dry_run=args.dry_run, version=args.version)
     if args.cmd == "setup":
         from .agent_setup import setup
-        return setup(args.agent, remove=args.remove)
+        return setup(args.agent, remove=args.remove, dry_run=args.dry_run)
     if args.cmd == "reset" and args.focus == "":
         args.focus = None
     store, cfg = engine.open_store(args.project)

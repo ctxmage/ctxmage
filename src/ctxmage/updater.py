@@ -3,7 +3,8 @@
 It finds what is installed and updates each part in turn, stopping at the first failure:
 
 1. The shared environment that install.py made ($CTXMAGE_HOME/venv): `pip install --upgrade`
-   from the latest release's archive (CTXMAGE_SOURCE overrides it; main on a GitHub 404).
+   with the latest release's wheel (or --version's), checked against its SHA256SUMS
+   (release.py; CTXMAGE_SOURCE overrides it; main when there is no release).
 2. The Claude Code plugin, if installed: refresh the ctxmage marketplace, then update the
    plugin. Claude Code only sees an update when the plugin's version changes, so every
    release bumps ctxmage.__version__ and .claude-plugin/plugin.json together.
@@ -11,7 +12,7 @@ It finds what is installed and updates each part in turn, stopping at the first 
    checkout. Codex may ask the user to approve changed hooks. Developer clones and external
    packages use their own update workflow.
 
-The release lookup mirrors install.py, which has to stay a standalone script.
+The release lookup is release.py, which install.py carries a copy of.
 """
 
 from __future__ import annotations
@@ -23,31 +24,12 @@ import re
 import shutil
 import subprocess
 import sys
-import urllib.error
-import urllib.request
+import tempfile
 
-REPO = "ctxmage/ctxmage"
+from .release import REPO, fetch_source, find_release
+
+PACKAGE_SOURCE = "{release}"   # filled in by update(), so planning downloads nothing
 PLUGIN = "ctxmage@ctxmage"
-
-
-def release_source() -> str:
-    if os.environ.get("CTXMAGE_SOURCE"):
-        return os.environ["CTXMAGE_SOURCE"]
-    try:
-        request = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
-                                         headers={"Accept": "application/vnd.github+json",
-                                                  "User-Agent": "ctxmage-updater"})
-        with urllib.request.urlopen(request, timeout=15) as response:
-            tag = json.load(response)["tag_name"]
-        if not isinstance(tag, str) or not tag:
-            raise ValueError("missing release tag")
-        return f"https://github.com/{REPO}/archive/refs/tags/{tag}.zip"
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            return f"https://github.com/{REPO}/archive/refs/heads/main.zip"
-        raise RuntimeError(f"could not look up the latest ctxmage release: {error}") from error
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        raise RuntimeError(f"could not look up the latest ctxmage release: {error}") from error
 
 
 def install_home() -> Path:
@@ -134,7 +116,7 @@ def plan() -> list[tuple[str, list[str], dict]]:
     steps = []
     py = venv_python()
     if py:
-        steps.append(("ctxmage package", [str(py), "-m", "pip", "install", "--upgrade", release_source()], {}))
+        steps.append(("ctxmage package", [str(py), "-m", "pip", "install", "--upgrade", PACKAGE_SOURCE], {}))
     claude = shutil.which("claude")
     updates_plugin = bool(claude and claude_plugin_installed())
     if updates_plugin:
@@ -173,7 +155,9 @@ def installed_version(py: Path | None) -> str | None:
     return r.stdout.strip() or None
 
 
-def update(dry_run: bool = False) -> int:
+def update(dry_run: bool = False, version: str | None = None) -> int:
+    """`version` pins the package; the Claude Code plugin follows the release the ctxmage
+    marketplace points at."""
     from . import __version__
     try:
         steps = plan()
@@ -198,11 +182,37 @@ def update(dry_run: bool = False) -> int:
         print(f"Install with install.py: https://github.com/{REPO}#install")
         return 1
     if dry_run:
+        package = None
+        if any(PACKAGE_SOURCE in cmd for _, cmd, _ in steps) and not os.environ.get("CTXMAGE_SOURCE"):
+            try:
+                release = find_release(version)
+            except RuntimeError as error:
+                print(f"ctxmage: {error}", file=sys.stderr)
+                return 1
+            package = (f"<release {release['tag_name']} wheel, checked against SHA256SUMS>" if release
+                       else "<main: no release yet>")
         for what, cmd, extra in steps:
             env = " ".join(f"{k}={v}" for k, v in extra.items())
+            cmd = [package or os.environ.get("CTXMAGE_SOURCE", c) if c == PACKAGE_SOURCE else c for c in cmd]
             print(f"{what}: {(env + ' ') if env else ''}{subprocess.list2cmdline(cmd)}")
         return 0
-    before = installed_version(venv_python()) or __version__
+    workdir = Path(tempfile.mkdtemp(prefix="ctxmage-update-"))
+    try:
+        return _run(steps, version, workdir, __version__)
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
+
+
+def _run(steps, version, workdir: Path, current: str) -> int:
+    if any(PACKAGE_SOURCE in cmd for _, cmd, _ in steps):
+        try:
+            source, note = fetch_source(version, workdir)
+        except RuntimeError as error:
+            print(f"ctxmage: {error}", file=sys.stderr)
+            return 1
+        print(f"ctxmage: {note}")
+        steps = [(w, [source if c == PACKAGE_SOURCE else c for c in cmd], e) for w, cmd, e in steps]
+    before = installed_version(venv_python()) or current
     for what, cmd, extra in steps:
         print(f"ctxmage: updating {what}...")
         try:
