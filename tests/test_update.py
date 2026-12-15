@@ -46,7 +46,7 @@ def test_plan_covers_each_installed_part_in_order(machine):
     steps = updater.plan()
     assert [w for w, *_ in steps] == ["ctxmage package", "Claude Code marketplace", "Claude Code plugin",
                                       "Codex hooks and skill"]
-    assert steps[0][1] == [str(machine.py), "-m", "pip", "install", "--upgrade", "https://example.invalid/ctxmage.zip"]
+    assert steps[0][1] == [str(machine.py), "-m", "pip", "install", "--upgrade", updater.PACKAGE_SOURCE]
     assert steps[2][1] == ["/fake/claude", "plugin", "update", "ctxmage@ctxmage"]
     what, cmd, env = steps[3]
     assert cmd == [updater.sys.executable, "-m", "ctxmage.cli", "setup", "--agent", "codex"]
@@ -111,27 +111,6 @@ def test_dry_run_and_nothing_installed(machine, monkeypatch, capsys):
     assert updater.update() == 1
 
 
-def test_release_source_falls_back_only_when_no_release_exists(monkeypatch):
-    monkeypatch.delenv("CTXMAGE_SOURCE", raising=False)
-    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError("offline")))
-    with pytest.raises(RuntimeError, match="offline"):
-        updater.release_source()
-
-    def no_release(*args, **kwargs):
-        raise HTTPError("https://api.github.com", 404, "Not Found", None, None)
-
-    monkeypatch.setattr(updater.urllib.request, "urlopen", no_release)
-    assert updater.release_source().endswith("/archive/refs/heads/main.zip")
-
-    class Resp:
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
-        def read(self, *a): return b'{"tag_name": "v0.2.0"}'
-
-    monkeypatch.setattr(updater.urllib.request, "urlopen", lambda *a, **k: Resp())
-    assert updater.release_source().endswith("/archive/refs/tags/v0.2.0.zip")
-
-
 def test_codex_hooks_from_a_dev_clone_are_left_to_git(machine, monkeypatch, capsys):
     clone = machine.checkout.parents[3] / "development"
     (clone / ".git").mkdir(parents=True)
@@ -139,3 +118,9 @@ def test_codex_hooks_from_a_dev_clone_are_left_to_git(machine, monkeypatch, caps
     assert "Codex hooks and skill" not in [w for w, *_ in updater.plan()]
     updater.update(dry_run=True)
     assert "git pull" in capsys.readouterr().out
+
+
+def test_marketplace_pins_the_plugin_to_this_release():
+    listing = json.loads((ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+    assert listing["plugins"][0]["source"] == {"source": "github", "repo": "ctxmage/ctxmage",
+                                               "ref": f"v{ctxmage.__version__}"}

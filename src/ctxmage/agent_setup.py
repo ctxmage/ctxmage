@@ -46,11 +46,20 @@ def _backup(agent: str) -> Path:
     return backup
 
 
-def setup(agent: str, remove: bool = False) -> int:
+def setup(agent: str, remove: bool = False, dry_run: bool = False) -> int:
     # Check prerequisites before writing configuration for either agent.
     if agent in ("claude", "both") and not shutil.which("claude"):
         print("ctxmage: Claude Code CLI is not on PATH; install it first.")
         return 1
+    if dry_run:
+        # Reads only: no backup, no commands, no writes.
+        if agent in ("claude", "both"):
+            from .claude_setup import setup as setup_claude
+            setup_claude(remove, dry_run=True)
+        if agent in ("codex", "both"):
+            from .codex_setup import setup as setup_codex
+            setup_codex(remove=remove, dry_run=True)
+        return 0
     try:
         _backup(agent)
         if agent in ("claude", "both"):

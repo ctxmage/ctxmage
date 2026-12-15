@@ -198,7 +198,7 @@ def test_setup_cli_dispatches_without_opening_project_store(monkeypatch):
     monkeypatch.setattr(setup, "setup", configured)
     monkeypatch.setattr(cli.engine, "open_store", Mock(side_effect=AssertionError("opened map")))
     assert cli.main(["setup", "--agent", "codex"]) == 0
-    configured.assert_called_once_with("codex", remove=False)
+    configured.assert_called_once_with("codex", remove=False, dry_run=False)
 
 
 @pytest.fixture
@@ -291,13 +291,34 @@ def test_claude_setup_reads_settings_saved_with_a_bom(isolated, monkeypatch, pub
     assert json.loads(settings.read_text(encoding="utf-8"))["other"] is True
 
 
-def test_installer_source_override_and_release_lookup_failure(monkeypatch):
-    monkeypatch.setenv("CTXMAGE_SOURCE", "/some/checkout")
-    assert installer.release_source() == "/some/checkout"
-    monkeypatch.delenv("CTXMAGE_SOURCE")
-    monkeypatch.setattr(installer.urllib.request, "urlopen", Mock(side_effect=OSError("offline")))
-    with pytest.raises(RuntimeError, match="offline"):
-        installer.release_source()
-    error = installer.urllib.error.HTTPError("https://api.github.com", 404, "Not Found", None, None)
-    monkeypatch.setattr(installer.urllib.request, "urlopen", Mock(side_effect=error))
-    assert installer.release_source() == "https://github.com/ctxmage/ctxmage/archive/refs/heads/main.zip"
+def test_installer_no_setup_installs_the_package_only(isolated, monkeypatch, capsys):
+    ran = []
+    monkeypatch.setattr(installer.venv, "EnvBuilder", lambda **kw: Mock())
+    monkeypatch.setattr(installer.subprocess, "run", lambda cmd, **kw: ran.append(cmd))
+    assert installer.main(["--agent", "codex", "--no-setup"]) == 0
+    assert len(ran) == 1 and ran[0][1:5] == ["-m", "pip", "install", "--upgrade"]
+    out = capsys.readouterr().out
+    assert "no agent configuration was changed" in out and "setup --agent codex --dry-run" in out
+
+
+def test_setup_dry_run_lists_changes_and_changes_nothing(isolated, monkeypatch, capsys, public_defaults):
+    settings = isolated / "claude/settings.json"
+    settings.parent.mkdir()
+    settings.write_text(json.dumps({"other": True}))
+    hooks = isolated / "codex/hooks.json"
+    hooks.parent.mkdir()
+    hooks.write_text('{"hooks": {}}')
+    monkeypatch.setattr(setup.subprocess, "run", Mock(side_effect=AssertionError("ran a command")))
+    monkeypatch.delenv("CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS", raising=False)
+    files = lambda: sorted(p.relative_to(isolated).as_posix() for p in isolated.rglob("*") if p.is_file())
+    before = files()
+    assert setup.setup("both", dry_run=True) == 0
+    assert files() == before                                    # no backup, no skill, no setup.json
+    assert json.loads(settings.read_text()) == {"other": True}
+    out = capsys.readouterr().out
+    assert "set autoCompactWindow = 200000" in out
+    assert 'add to permissions.allow: "Bash(ctxmage:*)"' in out
+    assert "set env.CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS" in out and "plugin install ctxmage@ctxmage" in out
+    assert "add to hooks.Stop" in out and "SKILL.md: create" in out
+    assert "model_auto_compact_token_limit = 200000" in out
+

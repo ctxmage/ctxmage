@@ -7,11 +7,14 @@ setup wrote; what setup wrote is recorded in setup.json in the ctxmage state fol
 """
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+
+from .changes import describe, report
 
 
 def _claude_home() -> Path:
@@ -55,7 +58,7 @@ def _user_set_window(data: dict) -> str | None:
     return None
 
 
-def _set_claude_window(data: dict) -> None:
+def _set_claude_window(data: dict, dry_run: bool = False) -> None:
     from .config import install_compact_tokens
     chosen = _user_set_window(data)
     if chosen:
@@ -63,16 +66,19 @@ def _set_claude_window(data: dict) -> None:
         return
     window = install_compact_tokens()
     data[WINDOW_KEY] = window
+    if dry_run:
+        return
     save_setup_state({**setup_state(), "claude_" + WINDOW_KEY: window})
     print(f"ctxmage: Claude Code now auto-compacts at a {window // 1000}k window instead of its 400k default; "
           f"the map carries what compaction drops. Change it with /autocompact.")
 
 
-def _unconfigure_claude_settings(settings: Path) -> None:
+def _unconfigure_claude_settings(settings: Path, dry_run: bool = False) -> None:
     """Undo what setup added to settings.json, and nothing else."""
     if not settings.exists():
         return
     data = json.loads(settings.read_text(encoding="utf-8-sig"))
+    before = copy.deepcopy(data)
     changed = False
     permissions = data.get("permissions")
     if isinstance(permissions, dict) and PERMISSION_RULE in (permissions.get("allow") or []):
@@ -95,15 +101,45 @@ def _unconfigure_claude_settings(settings: Path) -> None:
         if data.get(WINDOW_KEY) == ours:   # still the value setup wrote
             del data[WINDOW_KEY]
             changed = True
-        save_setup_state(state)
+        if not dry_run:
+            save_setup_state(state)
+    if dry_run:
+        report(describe(settings, before, data), f"{settings}: no change")
+        return
     if changed:
         settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def setup(remove: bool = False) -> None:
+def _configured(data: dict, dry_run: bool = False) -> dict:
+    """settings.json with what setup adds; `dry_run` records nothing in setup.json."""
+    # Plugin-provided timeouts cannot raise Claude's 1.5s overall exit budget.
+    # Allow shell/Python startup and the final local flush, preserving user overrides.
+    if BUDGET_KEY not in os.environ:
+        data.setdefault("env", {}).setdefault(BUDGET_KEY, BUDGET)
+    _set_claude_window(data, dry_run)
+    allow = data.setdefault("permissions", {}).setdefault("allow", [])
+    if PERMISSION_RULE not in allow:
+        allow.append(PERMISSION_RULE)
+    return data
+
+
+def setup(remove: bool = False, dry_run: bool = False) -> None:
     executable = shutil.which("claude")
     if executable is None:
         raise RuntimeError("Claude Code CLI is not on PATH")
+    if dry_run:
+        print("Claude Code (nothing is changed):")
+        if remove:
+            print("  run: claude plugin uninstall ctxmage@ctxmage --scope user")
+            _unconfigure_claude_settings(_claude_home() / "settings.json", dry_run=True)
+            return
+        print("  run: claude plugin marketplace add ctxmage/ctxmage   (if not added yet)")
+        print("  run: claude plugin install ctxmage@ctxmage --scope user")
+        settings = _claude_home() / "settings.json"
+        before = json.loads(settings.read_text(encoding="utf-8-sig")) if settings.exists() else {}
+        report(describe(settings, before, _configured(copy.deepcopy(before), dry_run=True)),
+               f"{settings}: no change")
+        return
     if remove:
         # Settings first: if the plugin was already uninstalled by hand, the cleanup still happens.
         _unconfigure_claude_settings(_claude_home() / "settings.json")
@@ -119,15 +155,7 @@ def setup(remove: bool = False) -> None:
         subprocess.run([executable, "plugin", "marketplace", "add", "ctxmage/ctxmage"], check=True)
     subprocess.run([executable, "plugin", "install", "ctxmage@ctxmage", "--scope", "user"], check=True)
     settings = _claude_home() / "settings.json"
-    data = json.loads(settings.read_text(encoding="utf-8-sig")) if settings.exists() else {}
-    # Plugin-provided timeouts cannot raise Claude's 1.5s overall exit budget.
-    # Allow shell/Python startup and the final local flush, preserving user overrides.
-    if BUDGET_KEY not in os.environ:
-        data.setdefault("env", {}).setdefault(BUDGET_KEY, BUDGET)
-    _set_claude_window(data)
-    allow = data.setdefault("permissions", {}).setdefault("allow", [])
-    if PERMISSION_RULE not in allow:
-        allow.append(PERMISSION_RULE)
+    data = _configured(json.loads(settings.read_text(encoding="utf-8-sig")) if settings.exists() else {})
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     print("ctxmage: Claude Code configured. Restart Claude Code to load the plugin.")
