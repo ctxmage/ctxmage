@@ -210,7 +210,7 @@
     "restore": {
       "type": "object",
       "additionalProperties": false,
-      "description": "One per restore, sent once it is finished: the next restore happened, or a day passed without calls. Figures are those `ctxmage savings` shows for it.",
+      "description": "One per restore. Sent while it is still being measured and again as later calls add to it, until a report marks it final: the next restore happened in its session, or a day passed without calls. Figures are those `ctxmage savings` shows for it.",
       "required": [
         "type",
         "id",
@@ -230,7 +230,11 @@
         },
         "id": {
           "$ref": "#/$defs/uuid",
-          "description": "random per restore, so a resend is not counted twice"
+          "description": "derived from the install ID and the restore, so each resend replaces the earlier figures instead of adding a restore"
+        },
+        "final": {
+          "type": "boolean",
+          "description": "true once the restore is finished and its figures no longer change (absent: true)"
         },
         "day": {
           "$ref": "#/$defs/day"

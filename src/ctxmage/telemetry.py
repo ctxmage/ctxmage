@@ -1,10 +1,15 @@
 """Anonymous usage reports: what TELEMETRY.md promises, in the shape telemetry/schema.json allows.
 
-Flow, all from the Stop hook (which runs in the background) and never blocking a session:
-- every turn: note that this project and session were active today (local only);
-- once a day per project: turn each finished restore into a `restore` event and queue it;
-- once a day per install: send the queue plus a `checkin` for each finished day, in one POST with
-  a 2-second limit. A failed send is dropped, never retried.
+Flow, never blocking a session:
+- every turn (Stop hook): note that this project and session were active today (local only), and
+  at most once an hour start a detached background process (`python -m ctxmage.telemetry_send`).
+  The hook never waits for it, for collection or for the network;
+- that process collects what changed since the last report: check-ins (today's so far, replaced
+  on the server as the day goes on), and restores from every project used in the last 30 days,
+  including restores still being measured. Each restore has an id derived from the install ID and
+  the restore, so a resend updates the server's row instead of adding one;
+- it posts them in one request with a 2-second limit. Only what the server accepted is marked as
+  sent; the rest goes again with the next report.
 
 Nothing is sent until the notice has been shown once (or a week after first use), never from CI,
 and never when it is turned off (`ctxmage telemetry off`, CTXMAGE_TELEMETRY=0, DO_NOT_TRACK=1).
@@ -16,6 +21,7 @@ a committed project can't carry an install's ID or keys.
 from __future__ import annotations
 
 import calendar
+import hashlib
 import json
 import os
 import re
@@ -35,10 +41,11 @@ SCHEMA = 1
 TIMEOUT_S = 2.0
 MAX_EVENTS = 200       # the schema's limit for one report
 NOTICE_GRACE_S = 7 * 86400
+SEND_EVERY_S = 3600    # at most one report an hour
 CI_VARS = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "TF_BUILD", "JENKINS_URL", "TEAMCITY_VERSION")
-PROJECT_STATE = "telemetry.json"   # in <project>/.ctxmage/: which restores were queued
+PROJECT_STATE = "telemetry.json"   # in <project>/.ctxmage/: what was sent for each restore
 
-NOTICE = ("Basic daily reports help identify which setups save tokens. They include a random install ID, "
+NOTICE = ("Basic usage reports help identify which setups save tokens. They include a random install ID, "
           "setup categories, model usage and savings estimates. They exclude code, prompts, file names "
           "and map contents. Preview with `ctxmage telemetry show` or disable with `ctxmage telemetry off`.")
 
@@ -64,17 +71,42 @@ def _write(name: str, obj) -> None:
     os.replace(tmp, d / name)
 
 
+def _try_lock(fh) -> bool:
+    try:
+        import fcntl
+    except ImportError:
+        import msvcrt
+        fh.seek(0)
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    try:
+        fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
 @contextmanager
-def _locked():
+def _locked(wait: bool = True, name: str = ".telemetry.lock"):
+    """Yields True with the lock held. With wait=False it yields False at once when another
+    process holds it, so a caller in a session's path never waits for a background send."""
     from .store import _lock_file, _unlock_file
     d = state_dir()
     d.mkdir(parents=True, exist_ok=True)
-    with open(d / ".telemetry.lock", "a+b") as fh:
-        _lock_file(fh)
+    with open(d / name, "a+b") as fh:
+        if wait:
+            _lock_file(fh)
+            held = True
+        else:
+            held = _try_lock(fh)
         try:
-            yield
+            yield held
         finally:
-            _unlock_file(fh)
+            if held:
+                _unlock_file(fh)
 
 
 def load_state() -> dict:
@@ -119,8 +151,10 @@ def notice_due(state: dict) -> bool:
     return not state.get("notice_shown")
 
 
-def mark_notice_shown(state: dict | None = None) -> None:
-    with _locked():
+def mark_notice_shown(state: dict | None = None, wait: bool = True) -> None:
+    with _locked(wait) as held:
+        if not held:
+            return      # a send is running; the notice is marked next time instead
         s = state or load_state()
         s["notice_shown"] = s.get("notice_shown") or time.time()
         save_state(s)
@@ -132,7 +166,7 @@ def take_notice() -> str:
         s = load_state()
         if off_reason(s) or not notice_due(s):
             return ""
-        mark_notice_shown(s)
+        mark_notice_shown(s, wait=False)
         return NOTICE
     except Exception:
         return ""
@@ -278,6 +312,11 @@ def record_activity(store, session_id: str, agent: str, now: float | None = None
     """Cheap, every turn: which projects and sessions were used today. Never leaves the machine
     as such; only counts do."""
     now = now or time.time()
+    with _locked(name=".activity.lock"):   # held for a read and a write, never across a send
+        _record(store, session_id, agent, now)
+
+
+def _record(store, session_id: str, agent: str, now: float) -> None:
     act = _read("telemetry-activity.json", {})
     day = act.setdefault(day_of(now), {"projects": [], "sessions": [], "agent": agent})
     if str(store.project) not in day["projects"]:
@@ -290,34 +329,54 @@ def record_activity(store, session_id: str, agent: str, now: float | None = None
     _write("telemetry-activity.json", act)
 
 
-def restore_events(store, cfg, state: dict, now: float | None = None, commit: bool = True) -> list[dict]:
-    """Finished restores of this project not queued yet, as `restore` events. A restore is finished
-    once a later one exists in its session, or its transcript has been quiet for a day."""
+def restore_id(state: dict, project, ident: str) -> str:
+    """The same id every time this restore is reported by this install, shaped as a version-4 UUID.
+    Nothing in it can be read back: it is a hash of the install ID, the project and the restore."""
+    h = hashlib.sha256(f"{state['install_id']}|{project}|{ident}".encode("utf-8")).digest()
+    return str(uuid.UUID(bytes=h[:16], version=4))
+
+
+def _sent_record(pstate: dict) -> tuple[dict, set]:
+    """What this project already reported: {restore: [calls_after, final]}, plus restores that
+    versions before 0.3.4 reported once finished (under a random id) and that are never resent."""
+    return pstate.get("sent", {}), set(pstate.get("queued", []))
+
+
+def restore_events(store, cfg, state: dict, now: float | None = None) -> list[tuple[dict, tuple]]:
+    """[(restore event, (ident, calls_after, final))] for this project's restores that changed since
+    they were last reported. A restore is reported while it is still being measured and again as
+    calls add to it; it is final once a later one exists in its session, or its transcript has
+    been quiet for a day. Nothing is marked as sent here: `_mark_sent` does that after a send."""
     from . import engine, savings
     now = now or time.time()
     ledger = store.read_jsonl("ledger.jsonl")
     rehydrates = [r for r in ledger if r.get("kind") == "rehydrate"]
+    if not rehydrates:
+        return []
     recalls = sorted(r.get("at", 0) for r in ledger if r.get("kind") == "recall")
     recall_rows = sorted((r for r in ledger if r.get("kind") == "recall"), key=lambda r: r.get("at", 0))
     pstate = store.read_json(PROJECT_STATE, {}) or {}
-    done = set(pstate.get("queued", []))
+    sent, legacy = _sent_record(pstate)
     rows = savings.project_savings(store, cfg)
     cmap = store.load_map()
     detailed = state.get("level") == "detailed"
-    events, newly = [], []
+    out, missing = [], []
     for i, (row, rh) in enumerate(zip(rows, rehydrates)):
         at = rh.get("at", 0)
         ident = f"{at:.6f}"
-        if ident in done:
+        if ident in legacy or (sent.get(ident) or [0, False])[1]:
             continue
         if row.note == "transcript not found":
-            newly.append(ident)
+            missing.append(ident)
+            continue
+        if not row.calls:
             continue
         later = [r for r in rehydrates[i + 1:] if r.get("session") == rh.get("session")]
         path = Path(rh.get("transcript_path") or "")
         quiet = not path.exists() or now - path.stat().st_mtime > 86400
-        if not row.calls or not (later or quiet):
-            continue
+        final = bool(later or quiet)
+        if sent.get(ident) == [row.calls, final]:
+            continue                                   # nothing new since the last report
         end = min([r.get("at", now) for r in rehydrates[i + 1:]] or [now])
         window = [t for t in recalls if at <= t < end]
         tenth = next((_epoch(c.get("t", "")) for c in row.per_call[9:10]), None) or end
@@ -326,7 +385,8 @@ def restore_events(store, cfg, state: dict, now: float | None = None, commit: bo
         su = setup(cfg, agent, family)
         if rh.get("backend"):   # the backend that made this restore, not today's
             su["backend"] = rh["backend"] if rh["backend"] in ("local", "graphctx") else "other"
-        ev = {"type": "restore", "id": str(uuid.uuid4()), "day": day_of(at), "setup": su,
+        ev = {"type": "restore", "id": restore_id(state, store.project, ident), "final": final,
+              "day": day_of(at), "setup": su,
               "mode": row.mode, "nth_in_session": 1 + sum(1 for r in rehydrates[:i] if r.get("session") == rh.get("session")),
               "context_dropped": tokens_band(row.dropped_tokens), "restored_tokens": int(row.restored_tokens),
               "map_nodes": size_band(int(rh.get("map_nodes", 0))), "calls_after": row.calls,
@@ -339,12 +399,45 @@ def restore_events(store, cfg, state: dict, now: float | None = None, commit: bo
               "recalls_first_10_calls": sum(1 for t in window if t <= tenth)}
         if detailed:
             ev["detail"] = _restore_detail(state, store, cmap, rh, [r for r in recall_rows if at <= r.get("at", 0) < end], now)
-        events.append(ev)
-        newly.append(ident)
-    if commit and newly:
-        pstate["queued"] = sorted(done | set(newly))[-2000:]
-        store.write_json(PROJECT_STATE, pstate)
-    return events
+        out.append((ev, (ident, row.calls, final)))
+    if missing:   # nothing to measure, ever: settle them locally, nothing is sent
+        _mark_sent(store, [(m, 0, True) for m in missing])
+    return out
+
+
+def _mark_sent(store, marks: list[tuple]) -> None:
+    if not marks:
+        return
+    pstate = store.read_json(PROJECT_STATE, {}) or {}
+    sent = pstate.setdefault("sent", {})
+    for ident, calls, final in marks:
+        sent[ident] = [calls, final]
+    pstate["sent"] = dict(sorted(sent.items())[-2000:])
+    store.write_json(PROJECT_STATE, pstate)
+
+
+def _project_sig(store, now: float) -> list:
+    """Cheap fingerprint of what a project's restores could report: the ledger's size and time,
+    and for each restore not yet final, its transcript's time and whether it has been quiet a
+    day. Unchanged since the last report means the costly savings pass can be skipped."""
+    led = store.dir / "ledger.jsonl"
+    try:
+        st = led.stat()
+    except OSError:
+        return []
+    sig = [st.st_size, int(st.st_mtime)]
+    pstate = store.read_json(PROJECT_STATE, {}) or {}
+    sent, legacy = _sent_record(pstate)
+    for r in store.read_jsonl("ledger.jsonl"):
+        if r.get("kind") != "rehydrate":
+            continue
+        ident = f"{r.get('at', 0):.6f}"
+        if ident in legacy or (sent.get(ident) or [0, False])[1]:
+            continue
+        path = Path(r.get("transcript_path") or "")
+        mt = path.stat().st_mtime if path.exists() else 0
+        sig.append([ident, int(mt), now - mt > 86400])
+    return sig
 
 
 def _restore_detail(state, store, cmap, rh, recall_rows, now) -> dict:
@@ -409,19 +502,26 @@ def _counts_for(project: str, day: str) -> tuple[int, int]:
     return sum(r.get("kind") == "rehydrate" for r in on), sum(r.get("kind") == "recall" for r in on)
 
 
-def daily_events(state: dict, cfg, now: float | None = None) -> tuple[list[dict], list[str]]:
-    """`checkin` (and, at the detailed level, `project`) events for finished days not sent yet."""
+def daily_events(state: dict, cfg, now: float | None = None) -> tuple[list[dict], list]:
+    """`checkin` (and, at the detailed level, `project`) events for finished days not sent yet,
+    and for today so far when it changed since the last report (the server replaces a day's
+    check-in on each resend). Returns (events, today's fingerprint)."""
     from .store import Store
     now = now or time.time()
     today = day_of(now)
     act = _read("telemetry-activity.json", {})
     detailed = state.get("level") == "detailed"
-    events, days = [], []
+    events, today_sig = [], None
     for day in sorted(act):
-        if day >= today or day in state.get("sent_days", []):
+        if day > today or day in state.get("sent_days", []):
             continue
         a = act[day]
         counts = [_counts_for(p, day) for p in a["projects"]]
+        if day == today:
+            today_sig = [len(a["sessions"]), len(a["projects"]), sum(c[0] for c in counts),
+                         sum(c[1] for c in counts), a.get("agent", "claude")]
+            if state.get("today_sent") == {"day": today, "sig": today_sig}:
+                continue
         ev = {"type": "checkin", "day": day, "setup": setup(cfg, a.get("agent", "claude")),
               "os": os_family(), "sessions": len(a["sessions"]),
               "restores": sum(c[0] for c in counts), "recalls": sum(c[1] for c in counts),
@@ -440,8 +540,7 @@ def daily_events(state: dict, cfg, now: float | None = None) -> tuple[list[dict]
                        "restores": restores, "recalls": recalls, **project_traits(Path(p))}
                 events.append(pev)
         events.append(ev)
-        days.append(day)
-    return events, days
+    return events, today_sig
 
 
 # ---- the report --------------------------------------------------------------
@@ -464,9 +563,8 @@ def post(url: str, body: dict, timeout: float = TIMEOUT_S) -> bool:
         return False
 
 
-def collect_restores(store, cfg, state: dict, now: float | None = None, commit: bool = True) -> list[dict]:
-    """Finished restores not queued yet, from this project and every project used in the last
-    30 days (the activity log), wherever the collecting turn runs."""
+def _projects(store, cfg) -> dict:
+    """This project and every project used in the last 30 days (the activity log)."""
     from .engine import open_store
     projects = {str(store.project): (store, cfg)}
     for day in _read("telemetry-activity.json", {}).values():
@@ -476,60 +574,131 @@ def collect_restores(store, cfg, state: dict, now: float | None = None, commit: 
                     projects[p] = open_store(p)
                 except Exception:
                     continue
-    events = []
-    for st, c in projects.values():
+    return projects
+
+
+def collect_restores(store, cfg, state: dict, now: float | None = None,
+                     use_sigs: bool = True) -> tuple[list[dict], list[tuple], dict]:
+    """Restores that changed since the last report, from every recent project, wherever this
+    runs: (events, [(store, mark)] in the same order, {project: fingerprint}). With use_sigs,
+    projects whose fingerprint matches the last report are skipped without the savings pass."""
+    now = now or time.time()
+    known = state.get("project_sigs", {}) if use_sigs else {}
+    events, marks, sigs = [], [], {}
+    for name, (st, c) in _projects(store, cfg).items():
         try:
-            events += restore_events(st, c, state, now, commit=commit)
+            sig = _project_sig(st, now)
+            sigs[name] = sig
+            if use_sigs and known.get(name) == sig:
+                continue
+            for ev, mark in restore_events(st, c, state, now):
+                events.append(ev)
+                marks.append((st, mark))
         except Exception:
             continue    # one unreadable project must not hold back the others
-    return events
+    return events, marks, sigs
+
+
+def _deliver(state: dict, store, cfg, now: float) -> tuple[bool | None, int]:
+    """Collect everything new, post it, and mark as sent only what the server accepted:
+    (None when there was nothing new, else whether the send worked; events sent)."""
+    legacy = _read("telemetry-queue.json", [])     # queued by versions before 0.3.4
+    daily, today_sig = daily_events(state, cfg, now)
+    restores, marks, sigs = collect_restores(store, cfg, state, now)
+    body = report(state, legacy + daily + restores)
+    if not body:
+        state["project_sigs"] = sigs
+        return None, 0
+    ok = post(endpoint(), body)
+    if not ok:
+        return False, len(body["events"])
+    with open(state_dir() / "telemetry-sent.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": now, "report": body}) + "\n")
+    went = {id(e) for e in body["events"]}
+    today = day_of(now)
+    state["sent_days"] = state.get("sent_days", []) + [
+        e["day"] for e in daily if id(e) in went and e["type"] == "checkin" and e["day"] < today]
+    if any(id(e) in went and e["type"] == "checkin" and e["day"] == today for e in daily):
+        state["today_sent"] = {"day": today, "sig": today_sig}
+    by_store: dict = {}
+    for ev, (st, mark) in zip(restores, marks):
+        if id(ev) in went:
+            by_store.setdefault(id(st), (st, []))[1].append(mark)
+    for st, ms in by_store.values():
+        _mark_sent(st, ms)
+    if all(id(e) in went for e in restores):
+        state["project_sigs"] = sigs
+    _write("telemetry-queue.json", [e for e in legacy if id(e) not in went])
+    state["last_send"] = today
+    state["last_send_at"] = now
+    return True, len(body["events"])
+
+
+def _due(state: dict, now: float) -> bool:
+    return bool(endpoint()) and may_send(state, now) and now - state.get("last_try_at", 0) >= SEND_EVERY_S
+
+
+def _spawn(project) -> None:
+    """Start `python -m ctxmage.telemetry_send <project>` fully detached: its own session or
+    process group, no pipes shared with the hook, never waited for."""
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+          "close_fds": True}
+    if os.name == "nt":
+        # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000
+    else:
+        kw["start_new_session"] = True
+    subprocess.Popen([sys.executable, "-m", "ctxmage.telemetry_send", str(project)], **kw)
 
 
 def tick(store, cfg, session_id: str, transcript_path: str, now: float | None = None) -> str:
-    """Called by the Stop hook. Returns what happened, for hook.log."""
+    """Called by the Stop hook on every turn. Records today's activity (one small local file,
+    under its own lock) and, at most once an hour, starts a detached process that collects and
+    sends the report. It never waits for that process, for the send lock or for the network."""
     from . import engine
     now = now or time.time()
-    with _locked():
+    if not (state_dir() / "telemetry.json").exists():
+        with _locked(wait=False) as held:      # first use: fix the install ID and first_seen
+            if held:
+                save_state(load_state())
+    state = load_state()                       # a read; a send in progress replaces it atomically
+    if off_reason(state):
+        return "off"
+    record_activity(store, session_id, engine.agent_of(transcript_path), now)
+    if not _due(state, now):
+        return "queued"
+    _spawn(store.project)
+    return "started a send"
+
+
+def send_due(project: str, now: float | None = None) -> str:
+    """The detached process `tick` starts. Exits at once if another send holds the lock."""
+    from .engine import open_store
+    now = now or time.time()
+    with _locked(wait=False) as held:
+        if not held:
+            return "another send is running"
         state = load_state()
-        if off_reason(state):
-            return "off"
-        record_activity(store, session_id, engine.agent_of(transcript_path), now)
-        queue = _read("telemetry-queue.json", [])
-        result = "queued"
-        if endpoint() and state.get("last_send") != day_of(now) and may_send(state, now):
-            # Restores from every recent project, so a project the user never returns to is
-            # still reported.
-            queue = (queue + collect_restores(store, cfg, state, now))[-MAX_EVENTS:]
-            ok, n, days = _send(state, cfg, queue, now)
-            if n:
-                result = "sent" if ok else "send failed (dropped)"
-                queue = []                     # sent or dropped: never retried
-                state["sent_days"] = state.get("sent_days", []) + days
-            state["last_send"] = day_of(now)
-        _write("telemetry-queue.json", queue)
+        if off_reason(state) or not _due(state, now):
+            return "not due"
+        state["last_try_at"] = now
+        save_state(state)                      # a failure waits an hour too, never a retry storm
+        store, cfg = open_store(project)
+        ok, n = _deliver(state, store, cfg, now)
         save_state(state)
-        return result
-
-
-def _send(state: dict, cfg, queue: list[dict], now: float) -> tuple[bool, int, list[str]]:
-    """Post the finished days plus `queue` as one report: (sent?, events in it, days it covered).
-    A sent report is logged to telemetry-sent.jsonl."""
-    daily, days = daily_events(state, cfg, now)
-    body = report(state, daily + queue)
-    if not body:
-        return False, 0, []
-    ok = post(endpoint(), body)
-    if ok:
-        with open(state_dir() / "telemetry-sent.jsonl", "a", encoding="utf-8") as f:
-            f.write(json.dumps({"at": now, "report": body}) + "\n")
-    return ok, len(body["events"]), days
+    result = "nothing new" if ok is None else ("sent" if ok else "send failed (kept for the next report)")
+    if ok is not None:
+        try:
+            store.append_jsonl("hook.log", {"at": time.time(), "event": "telemetry", "result": result, "events": n})
+        except OSError:
+            pass
+    return result
 
 
 def send_now(store, cfg, now: float | None = None) -> str:
-    """`ctxmage telemetry send`: collect finished restores from this project and every project
-    used in the last 30 days, then send them with the finished days right away, whatever the
-    daily schedule says. Asking for it counts as having seen the notice. A failed send keeps the
-    queue for the next try (the automatic daily send drops it instead)."""
+    """`ctxmage telemetry send`: collect what changed, from this project and every project used in
+    the last 30 days, and send it right away, whatever the hourly schedule says. Asking for it
+    counts as having seen the notice. A failed send is kept for the next report."""
     now = now or time.time()
     with _locked():
         state = load_state()
@@ -539,31 +708,23 @@ def send_now(store, cfg, now: float | None = None) -> str:
         if not endpoint():
             return "no endpoint is set, so nothing was sent"
         state["notice_shown"] = state.get("notice_shown") or now
-        queue = _read("telemetry-queue.json", [])
-        queue = (queue + collect_restores(store, cfg, state, now))[-MAX_EVENTS:]
-        ok, n, days = _send(state, cfg, queue, now)
-        if not n:
-            msg = "nothing to send yet: reports hold finished days and finished restores"
-        elif ok:
-            queue = []
-            state["last_send"] = day_of(now)
-            state["sent_days"] = state.get("sent_days", []) + days
-            msg = f"sent a report with {n} event{'s' if n != 1 else ''} (see `{state_dir() / 'telemetry-sent.jsonl'}`)"
-        else:
-            msg = "the server could not be reached or did not accept the report; it is kept and goes out with the next send"
-        _write("telemetry-queue.json", queue)
+        ok, n = _deliver(state, store, cfg, now)
         save_state(state)
-        return msg
+    if ok is None:
+        return "nothing to send: everything has been reported"
+    if ok:
+        return f"sent a report with {n} event{'s' if n != 1 else ''} (see `{state_dir() / 'telemetry-sent.jsonl'}`)"
+    return "the server could not be reached or did not accept the report; it is kept and goes out with the next send"
 
 
 def preview(store, cfg, now: float | None = None) -> dict | None:
     """The next report as it stands, without changing anything (for `ctxmage telemetry show`)."""
     now = now or time.time()
     state = load_state()
-    queued = _read("telemetry-queue.json", [])
-    pending = collect_restores(store, cfg, state, now, commit=False)
+    legacy = _read("telemetry-queue.json", [])
     daily, _ = daily_events(state, cfg, now)
-    return report(state, daily + queued + pending)
+    restores, _, _ = collect_restores(store, cfg, state, now, use_sigs=False)
+    return report(state, legacy + daily + restores)
 
 
 def _new_id(state: dict) -> None:

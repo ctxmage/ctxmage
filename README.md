@@ -162,11 +162,11 @@ The comparison assumes the same work would have been done either way. It says no
 
 ## Usage reports
 
-Basic reports help us see which setups save tokens and where compaction costs more. By default, ctxmage sends a daily report with a random install ID, setup categories, model usage and estimated savings. Reports never include your code, prompts, file names or map contents.
+Basic reports help us see which setups save tokens and where compaction costs more. By default, ctxmage sends reports with a random install ID, setup categories, model usage and estimated savings. Reports never include your code, prompts, file names or map contents.
 
 Run `ctxmage telemetry show` to preview the next report locally. You can disable reports at any time with `ctxmage telemetry off`.
 
-`ctxmage telemetry send` sends the report now instead of waiting for the daily one. `CTXMAGE_TELEMETRY=0` or `DO_NOT_TRACK=1` turn it off too. [TELEMETRY.md](TELEMETRY.md) lists every field, and [telemetry/schema.json](telemetry/schema.json) is the exact format the server accepts.
+`ctxmage telemetry send` sends the report now instead of waiting for the next hourly one. `CTXMAGE_TELEMETRY=0` or `DO_NOT_TRACK=1` turn it off too. [TELEMETRY.md](TELEMETRY.md) lists every field, and [telemetry/schema.json](telemetry/schema.json) is the exact format the server accepts.
 
 ## Settings
 

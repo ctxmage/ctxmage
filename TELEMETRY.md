@@ -1,6 +1,6 @@
 # Usage reports
 
-Daily reports help us see which setups save tokens and where compaction costs more. A random install ID links reports from the same installation. Reports exclude code, prompts, file names and map contents.
+Usage reports help us see which setups save tokens and where compaction costs more. A random install ID links reports from the same installation. Reports exclude code, prompts, file names and map contents.
 
 Basic reporting is on by default. To turn it off, use any of these:
 
@@ -18,11 +18,13 @@ Nothing is sent until ctxmage has shown you the notice once, at setup (`ctxmage 
 
 `ctxmage telemetry` on its own says whether reports are on and when the last one went out.
 
-After that, ctxmage sends at most one report a day, in the background from the hook that already runs at the end of each turn. It has a 2-second limit and is dropped if it fails, so it never slows you down and never retries.
+After that, ctxmage sends at most one report an hour, and only when something changed. The hook at the end of a turn starts a separate background process for it and returns at once: the turn never waits for the report, the network or the 2-second limit on the request. If a report fails, it goes again with the next one.
 
-There is no timer: the report goes out with the first turn of a later day, in any project. If you don't use ctxmage for a few days, the report waits and then covers every finished day since the last one (up to 30 days back). A restore is reported once it is finished: when a later restore happens in its session, or a day after its session was last used. It goes out with the next report, from whichever project that report is sent, so you don't need to return to the project.
+A report holds what changed since the last one: today's check-in so far, any finished days not sent yet (up to 30 days back), and the savings of each restore in every project used in the last 30 days. A restore is reported while it is still being measured, and again as later calls add to it, under the same ID, so the server updates it instead of counting it twice. It is final once a later restore happens in its session, or a day after its session was last used. You don't need to return to a project for its restores to be reported, but a turn somewhere is needed: there is no timer.
 
-`ctxmage telemetry send` sends a report right away. It picks up finished restores from every project used in the last 30 days, not only the current one. If the server can't be reached, the report is kept for the next send. It still sends nothing while reports are off.
+The server keeps only the day a report arrived, not the time, so hourly reports don't show when you work.
+
+`ctxmage telemetry send` sends a report right away, whatever the hourly schedule says. It still sends nothing while reports are off.
 
 ## What is sent
 
