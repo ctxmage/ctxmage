@@ -1,8 +1,8 @@
 # Usage reports
 
-ctxmage sends a small anonymous report about how much it saves, so we can make the savings bigger: which reset sizes save most, where restores miss something, and how the different backends compare. It never sends anything about your code, your conversations or your map.
+Daily reports help us see which setups save tokens and where compaction costs more. A random install ID links reports from the same installation. Reports exclude code, prompts, file names and map contents.
 
-It is on by default. To turn it off, use any of these:
+Basic reporting is on by default. To turn it off, use any of these:
 
 ```
 ctxmage telemetry off
@@ -32,7 +32,7 @@ The full list is [telemetry/schema.json](telemetry/schema.json). The server reje
 - **Your setup:** ctxmage version, agent, builder, backend, plan type and operating system family.
 - **A daily check-in** for each day ctxmage was used: the date (no time of day) and counts of sessions, restores and recalls.
 - **Savings per restore:** the token and cost estimates from `ctxmage savings`, rough sizes of the map and replaced history, and counts of recalls, cache misses and avoided compactions.
-- **Model usage per restore:** calls, input and output tokens, and estimated API costs by model, including subagent calls. Only public model IDs listed in the schema are sent. Other models are grouped by family, “other” or “unknown”.
+- **Model usage per restore:** calls, input and output tokens, and estimated API costs by model, including subagent calls. For example, GPT-6.3 Astra and Claude Fable 5.2 each have their own totals. Only public model IDs listed in the schema are sent. Other models are grouped by family, “other” or “unknown”.
 
 ## Detailed reports (opt-in)
 

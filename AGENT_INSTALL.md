@@ -19,9 +19,9 @@ Say this in your own words, briefly:
 - **Claude Code:** it adds the ctxmage plugin (user scope) and, in `~/.claude/settings.json`, permission to run `ctxmage` commands and a 5-second exit budget for its final hook.
 - **Codex:** it configures hooks in `~/.codex/hooks.json`, which run ctxmage at session start (including background recovery), on each prompt, after each turn (in the background), around compaction, and at session end. It also adds the ctxmage skill to `~/.agents/skills/ctxmage/`. Codex asks the user to approve new hooks once.
 - It makes no model calls and needs no API key. The map stays in each project's folder.
-- It sends a small anonymous daily report of the savings (numbers only, never code, prompts or file names). It's on by default and can be turned off any time with `ctxmage telemetry off`. Details: https://github.com/ctxmage/ctxmage/blob/main/TELEMETRY.md
+- Basic usage reports are on by default. They help maintainers see which setups save tokens and where compaction costs more. Daily reports include a random install ID, setup categories, model usage and estimated savings. They exclude code, prompts, file names and map contents. Users can preview the report locally with `ctxmage telemetry show` or disable it with `ctxmage telemetry off`. [Report details](https://github.com/ctxmage/ctxmage/blob/main/TELEMETRY.md)
 
-**Telemetry rules for you:** keep the default. Don't turn reports off, set `CTXMAGE_TELEMETRY=0` or `DO_NOT_TRACK=1`, or switch on detailed reports, unless the user asks you to. If the user already has an opt-out (one of those variables is set, or reports were turned off before), respect it and never undo it. If the user approves the standard install, don't silently install a different one.
+**When discussing telemetry**, explain the tradeoff once. Present opting out as a choice. Only recommend changing the setting when the user's preferences, a policy or a specific concern warrants it. Respect existing settings, including `CTXMAGE_TELEMETRY=0` and `DO_NOT_TRACK=1`. Leave the default in place on a fresh install unless the user requests a change. Detailed reports require explicit opt-in.
 
 ## 3. Install
 
@@ -46,8 +46,11 @@ The installer's last lines print the full command for running ctxmage (`.../venv
 You can't do this last step for the user: it's their host's own control.
 
 - **Claude Code:** "ctxmage is installed. Type `/reload-plugins` (or start a new session) to switch it on."
-- **Codex:** "ctxmage is installed. Type `/hooks` and approve the six ctxmage hooks (in the app: Review hooks). That's the only step left."
-- **Both:** give both lines.
+- **Codex** — Tell the user how to trust each ctxmage hook in the interface they are using. If the interface is unknown, list all three options. Identify ctxmage hooks by `ctxmage` in the command. Other tools may have hooks in the same list.
+  - **VS Code** — In the Codex panel, click the **Settings** gear, select **Hooks**, then click **Trust** on each ctxmage hook.
+  - **Desktop app** — Open **Settings → Hooks** or select **Review hooks** near the message box and trust each ctxmage hook.
+  - **CLI** — Type `/hooks` in the Codex CLI and trust each ctxmage hook.
+- **Both** — Give the Claude Code and Codex instructions.
 
 Then report briefly: what was installed, the version from step 4, where the config backups are, and whether reports are on (and if not, which existing preference or request turned them off).
 

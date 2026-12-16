@@ -38,9 +38,9 @@ NOTICE_GRACE_S = 7 * 86400
 CI_VARS = ("CI", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "CIRCLECI", "TF_BUILD", "JENKINS_URL", "TEAMCITY_VERSION")
 PROJECT_STATE = "telemetry.json"   # in <project>/.ctxmage/: which restores were queued
 
-NOTICE = ("ctxmage sends an anonymous daily report of how much it saves, so we can make the savings "
-          "bigger. Never your code, prompts or file names. See what's sent: `ctxmage telemetry show`. "
-          "Turn it off: `ctxmage telemetry off`.")
+NOTICE = ("Basic daily reports help identify which setups save tokens. They include a random install ID, "
+          "setup categories, model usage and savings estimates. They exclude code, prompts, file names "
+          "and map contents. Preview with `ctxmage telemetry show` or disable with `ctxmage telemetry off`.")
 
 
 # ---- local state -----------------------------------------------------------
@@ -186,9 +186,19 @@ def model_family(model: str) -> str:
 
 # Keep this public vocabulary in sync with the schema. Never send custom deployment names.
 PUBLIC_MODELS = {
+    "claude-fable-5-2",
+    "claude-fable-5-1",
+    "claude-fable-5",
     "claude-opus-5-5",
+    "claude-opus-5",
+    "claude-opus-4-8",
+    "claude-opus-4-7",
+    "claude-opus-4-6",
     "claude-sonnet-5-5",
+    "claude-sonnet-5",
+    "claude-sonnet-4-6",
     "claude-haiku-5-5",
+    "gpt-6.3-astra",
     "gpt-6.2-astra",
     "gpt-6.2-sol",
     "gpt-6.1-sol",

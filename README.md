@@ -47,7 +47,7 @@ Instead of carrying an ever-growing conversation into every model call, your age
 
 - **Automatic by design.** Install it and carry on coding. ctxmage works in the background.
 - **Your agent, your workflow.** No new coding environment, no model switching and no API keys.
-- **Local and private.** Your code, conversations and maps stay on your machine. All we ask is an anonymous daily report of the savings: numbers only, which help us improve ctxmage and build a fun anonymous leaderboard. You can turn it off any time (see [Usage reports](#usage-reports)).
+- **Local maps.** Your map stays in your project. Optional [usage reports](#usage-reports) are on by default and exclude code, prompts, file names and map contents.
 - **Open source.** Apache 2.0 licensed. Inspect it, extend it and contribute.
 
 ## Don't take our word for it. Measure it.
@@ -66,7 +66,7 @@ If ctxmage saves you tokens, a ⭐ on this repo helps other developers find it.
 Install ctxmage by following https://raw.githubusercontent.com/ctxmage/ctxmage/main/AGENT_INSTALL.md
 ```
 
-It checks your setup, tells you what it will change, installs once you say yes, and checks the result. At the end you type one command to switch it on. The instructions it follows are in [AGENT_INSTALL.md](AGENT_INSTALL.md).
+It checks your setup, tells you what it will change, installs once you say yes, and checks the result. At the end, your agent explains how to switch it on. The instructions it follows are in [AGENT_INSTALL.md](AGENT_INSTALL.md).
 
 **To install by hand:** you need Python 3.11 or newer and your coding agent installed. Download [install.py](https://raw.githubusercontent.com/ctxmage/ctxmage/main/install.py), then run it for the agent you use. You can also run it from a downloaded or cloned copy of this repository.
 
@@ -84,7 +84,13 @@ The installer registers the plugin and configures permission for map lookups. Re
 python install.py --agent codex
 ```
 
-Then trust the hooks: run `codex` and type `/hooks`, or use Review hooks in the app. See [Using it](#using-it) below for compaction and fresh starts.
+After installation, review and trust each ctxmage hook in Codex. Other tools may appear in the same list. Look for `ctxmage` in the command.
+
+- **VS Code** — In the Codex panel, click the **Settings** gear, select **Hooks**, then click **Trust** on each ctxmage hook.
+- **Desktop app** — Open **Settings → Hooks** or select **Review hooks** near the message box.
+- **CLI** — Run `codex` in a terminal, then type `/hooks`.
+
+If an update changes a hook, use the same steps to review it again.
 
 ### Both agents
 
@@ -156,14 +162,9 @@ The comparison assumes the same work would have been done either way. It says no
 
 ## Usage reports
 
-ctxmage sends an anonymous report once a day of how much it saved, so we can make the savings bigger. It holds numbers and categories only: never your code, prompts, file names or map.
+Basic reports help us see which setups save tokens and where compaction costs more. By default, ctxmage sends a daily report with a random install ID, setup categories, model usage and estimated savings. Reports never include your code, prompts, file names or map contents.
 
-```bash
-ctxmage telemetry show
-```
-```bash
-ctxmage telemetry off
-```
+Run `ctxmage telemetry show` to preview the next report locally. You can disable reports at any time with `ctxmage telemetry off`.
 
 `ctxmage telemetry send` sends the report now instead of waiting for the daily one. `CTXMAGE_TELEMETRY=0` or `DO_NOT_TRACK=1` turn it off too. [TELEMETRY.md](TELEMETRY.md) lists every field, and [telemetry/schema.json](telemetry/schema.json) is the exact format the server accepts.
 

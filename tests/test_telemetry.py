@@ -92,6 +92,20 @@ def test_observed_models_share_one_restore(env):
         assert sum(u[key] for u in usage.values()) == pytest.approx(restore[key], abs=0.00005)
 
 
+def test_public_model_prices_and_schema_agree():
+    from ctxmage.pricing import PRICING
+    usage = SCHEMA["$defs"]["restore"]["properties"]["model_usage"]
+    labels = usage["items"]["properties"]["model"]["enum"]
+    families = {"fable", "opus", "sonnet", "haiku", "gpt", "gemini", "other", "unknown"}
+    assert set(labels) == T.PUBLIC_MODELS | families
+    assert usage["maxItems"] == len(labels)
+    assert {"gpt-6.3-astra", "claude-fable-5-2"} <= T.PUBLIC_MODELS
+    for name in T.PUBLIC_MODELS:
+        assert any(PRICING.rates(f"{provider}:{name}") for provider in ("openai", "anthropic", "gemini"))
+    assert PRICING.cost("claude-fable-5-2", cache_read=1_000_000) == 0.20
+    assert PRICING.cost("openai:gpt-6.3-astra", cache_write=1_000_000) == 10
+
+
 def test_codex_versions_are_distinct_within_gpt():
     family, usage = T.model_breakdown({
         "openai:gpt-6.2-sol": {"calls": 1, "usd_with": 0, "usd_without": 0},
