@@ -180,3 +180,52 @@ def test_default_migration_is_reversible_and_dry_run_is_read_only(tmp_path, monk
     assert codex_setup.write_compact_limit(path) == "set"
     assert codex_setup.write_compact_limit(path, remove=True) == "removed"
     assert path.read_bytes() == original
+
+
+def test_codex_opt_in_survives_update_and_cli_absence(tmp_path, monkeypatch):
+    from ctxmage import updater
+    path = tmp_path / "config.toml"
+    monkeypatch.setenv("CTXMAGE_CODEX_GROWTH_LIMIT", "1")
+    monkeypatch.setenv("CTXMAGE_COMPACT_WINDOW", "164000")
+    monkeypatch.setattr(codex_setup, "supports_body_scope", lambda: True)
+    assert codex_setup.write_compact_limit(path) == "set"
+    original = path.read_bytes()
+    monkeypatch.delenv("CTXMAGE_CODEX_GROWTH_LIMIT")
+    monkeypatch.delenv("CTXMAGE_COMPACT_WINDOW")
+    assert "CTXMAGE_CODEX_GROWTH_LIMIT" not in updater._env({})
+    assert codex_setup.write_compact_limit(path) == "set"
+    assert path.read_bytes() == original
+    monkeypatch.setattr(codex_setup, "supports_body_scope", lambda: False)
+    assert codex_setup.write_compact_limit(path) == "unsupported"
+    monkeypatch.setattr(codex_setup, "supports_body_scope", lambda: True)
+    assert codex_setup.write_compact_limit(path) == "set"
+    assert path.read_bytes() == original
+    monkeypatch.setenv("CTXMAGE_CODEX_GROWTH_LIMIT", "0")
+    codex_setup.write_compact_limit(path)
+    monkeypatch.delenv("CTXMAGE_CODEX_GROWTH_LIMIT")
+    assert codex_setup.write_compact_limit(path) == "native"
+    assert not path.read_bytes()
+
+
+def test_observed_summary_counted_once():
+    args = (167_000, 120_000, 167_000, "claude-opus-5-5")
+    assert claude_fit.futile(*args)
+    assert not claude_fit.futile(*args, observed=True)
+
+
+def test_no_lock_on_repeat_and_notify_lowering(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    settings = claude_setup._claude_home() / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps(claude_setup._configured({})))
+    claude_fit.fit_window(275_000, "large")
+    with monkeypatch.context() as patch:
+        patch.setattr(claude_fit, "settings_lock", Mock(side_effect=AssertionError))
+        assert claude_fit.fit_window(275_000, "large") is None
+    later = claude_fit.time.time() + claude_fit.MAX_AGE + 1
+    monkeypatch.setattr(claude_fit.time, "time", lambda: later)
+    path = tmp_path / "next.jsonl"
+    transcript(path, "hi", 30_000)
+    store = Store(tmp_path)
+    claude_fit.check_session(store, "next", str(path))
+    assert "lowered from 450K to 200K" in claude_fit.take_note(store, "next")

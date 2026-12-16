@@ -52,11 +52,11 @@ def limit_for(model: str) -> int:
     return 1_000_000 if native_1m(model) and not off else 200_000
 
 
-def futile(context: int, fixed: int, trigger: int, model: str) -> bool:
+def futile(context: int, fixed: int, trigger: int, model: str, *, observed=False) -> bool:
     """Would this automatic compaction leave too little room under the trigger to be worth it?"""
     if fixed <= 0 or context >= limit_for(model) - NEAR_LIMIT:
         return False
-    return trigger - (fixed + AFTER) < MIN_FREE
+    return trigger - (fixed if observed else fixed + AFTER) < MIN_FREE
 
 
 def recent_fixed(projects: Path, sessions: int = 20) -> int:
@@ -83,6 +83,12 @@ def recent_fixed(projects: Path, sessions: int = 20) -> int:
 def fit_window(fixed: int, session_id: str) -> tuple[int, int] | None:
     """Fit only our own window to recent independent sessions, under the setup lock."""
     from .claude_setup import WINDOW_KEY, _claude_home, _user_set_window, save_setup_state, setup_state
+    # Atomic state reads allow a lock-free fast path for subsequent turns.
+    current = setup_state()
+    history = current.get(HISTORY, {})
+    if "claude_" + WINDOW_KEY not in current or (
+            session_id in history and all(v[0] > time.time() - MAX_AGE for v in history.values())):
+        return None
     with settings_lock():
         state = setup_state()
         ours = state.get("claude_" + WINDOW_KEY)
@@ -111,7 +117,7 @@ def fit_window(fixed: int, session_id: str) -> tuple[int, int] | None:
             write_json(settings, data, raw)
             state["claude_" + WINDOW_KEY] = new
         save_setup_state(state)
-        return (ours, new) if new > ours else None
+        return (ours, new) if new != ours else None
 
 
 def note(store, session_id: str, fixed: int, raised: tuple[int, int] | None, blocked: bool) -> None:
@@ -139,6 +145,9 @@ def take_note(store, session_id: str) -> str | None:
             "shrink that part.")
     if n.get("raised"):
         old, new = n["raised"]
+        if new < old:
+            return (f"ctxmage: auto-compact window lowered from {k(old)} to {k(new)} "
+                    "as older sessions aged out. New sessions use this window.")
         text += f" Auto-compact window raised from {k(old)} to {k(new)} so compaction has room to work"
         text += "; new sessions use it." if n.get("blocked") else "."
     if n.get("blocked"):
@@ -162,6 +171,13 @@ def pre_compact(store, inp: dict) -> bool:
         return False
     path = inp["transcript_path"]
     latest = engine.latest_call(path)
+    # Claude can launch PreCompact before flushing its first usage record.
+    if not latest:
+        for delay in (0.1, 0.25, 0.5):
+            time.sleep(delay)
+            latest = engine.latest_call(path)
+            if latest:
+                break
     if not latest:
         return False
     fixed = engine.session_base(store, inp["session_id"], path, fitting=True)
@@ -182,7 +198,7 @@ def pre_compact(store, inp: dict) -> bool:
     # The settings may hold a window this session hasn't picked up (a live reload is not
     # documented), but an automatic compaction only fires at or above the trigger in use.
     trigger = min(claude_trigger(latest.model, project, ours=-1), latest.context_tokens)
-    if not futile(latest.context_tokens, fixed, trigger, latest.model):
+    if not futile(latest.context_tokens, fixed, trigger, latest.model, observed=not reliable):
         return False
     try:
         raised = fit_window(fixed, inp["session_id"]) if reliable else None

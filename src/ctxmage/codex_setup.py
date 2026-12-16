@@ -15,6 +15,7 @@ The hook commands point at whichever copy of ctxmage runs this:
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -219,6 +220,23 @@ def _compact_limit(path, remove, dry_run):
     # budget into a total limit. Leave that pair intact even on uninstall.
     if COMPACT_KEY in cfg:
         return "" if remove else "kept"
+    # An old managed limit alone does not establish consent. Store explicit
+    # preferences separately per Codex home, even when a CLI is temporarily absent.
+    from .telemetry import state_dir
+    from .config import install_compact_tokens
+    key = hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
+    pref = state_dir() / f"codex-growth-{key}.json"
+    prior = snapshot(pref)
+    saved = json.loads(prior) if prior else None
+    choice = os.environ.get("CTXMAGE_CODEX_GROWTH_LIMIT")
+    if choice not in (None, "0", "1"):
+        raise ValueError("CTXMAGE_CODEX_GROWTH_LIMIT must be 0 or 1")
+    limit = saved
+    if remove or choice == "0":
+        limit = None
+    elif choice == "1" or saved:
+        if not saved or os.environ.get("CTXMAGE_COMPACT_WINDOW"):
+            limit = install_compact_tokens(codex=True)
     profiles = cfg.get("profiles")
     overrides = profiles.values() if isinstance(profiles, dict) else ()
     if remove:
@@ -227,11 +245,9 @@ def _compact_limit(path, remove, dry_run):
                                  for p in overrides):
         status = "kept"
     # The CLI cannot establish support in other clients sharing config.toml.
-    elif os.environ.get("CTXMAGE_CODEX_GROWTH_LIMIT") != "1" or not supports_body_scope():
-        status = "native"
+    elif not limit or not supports_body_scope():
+        status = "unsupported" if limit else "native"
     else:
-        from .config import install_compact_tokens
-        limit = install_compact_tokens(codex=True)
         lines = (f"{COMPACT_KEY} = {limit}  {COMPACT_MARK} ({limit})\n"
                  f'{SCOPE_KEY} = "body_after_prefix"  {COMPACT_MARK}\n')
         text = lines + text
@@ -245,6 +261,11 @@ def _compact_limit(path, remove, dry_run):
             report(changes, "")
         else:
             replace(path, (("\ufeff" if bom else "") + text.replace("\n", nl)).encode(), raw)
+    if not dry_run and limit != saved and status != "kept":
+        if limit is None:
+            pref.unlink(missing_ok=True)
+        else:
+            write_json(pref, limit, prior)
     return status
 
 
@@ -279,7 +300,7 @@ def setup(remove: bool = False, dry_run: bool = False) -> int:
         write_hooks(hooks_path, root, remove, dry_run=True)
         write_skill(Path.home() / ".agents" / "skills", remove, dry_run=True)
         status = write_compact_limit(codex_home / "config.toml", remove, dry_run=True)
-        if status == "native":
+        if status in ("native", "unsupported"):
             print("  Keep Codex model defaults.")
         if status == "kept":
             report([f"{codex_home / 'config.toml'}: keep your compaction settings"], "")
@@ -297,9 +318,11 @@ def setup(remove: bool = False, dry_run: bool = False) -> int:
     print(f"ctxmage: skill written to {skill}")
     print(f"ctxmage: hooks run {hook_command('Stop', root)}")
     if compact == "set":
-        from .config import install_compact_tokens
-        print(f"ctxmage: set Codex's auto-compact threshold to {install_compact_tokens(codex=True):,} tokens of growth "
+        limit = tomllib.loads(read_toml_text(codex_home / "config.toml")[0])[COMPACT_KEY]
+        print(f"ctxmage: set Codex's auto-compact threshold to {limit:,} tokens of growth "
               f"({COMPACT_KEY} in config.toml, subject to model caps and config overrides).")
+    elif compact == "unsupported":
+        print("ctxmage: growth preference saved but CLI support unconfirmed. Using Codex defaults.")
     elif compact == "native":
         print("ctxmage: using Codex model defaults.")
     elif compact == "kept":

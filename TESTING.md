@@ -15,6 +15,10 @@ This optional check requires a Codex CLI that supports conversation growth limit
 and permission to open a local socket. It uses temporary homes and a mock server
 without model credentials.
 
+To verify that Claude Code continues after a blocked automatic compaction, set
+`CLAUDE_TEST_BINARY` to the Claude executable and run `python -m pytest -q tests/test_claude_cli.py`.
+This check uses a temporary home, a local mock API and the Read tool.
+
 ## Simulated installation smoke test
 
 Run with Python 3.11+ from a checkout. No pytest installation or agent credentials

@@ -413,7 +413,9 @@ def first_input(path: Path) -> tuple[int, bool]:
         if entry.get("type") == "user" and not entry.get("isSidechain"):
             content = (entry.get("message") or {}).get("content", "")
             prompt_chars += len(content) if isinstance(content, str) else len(json.dumps(content))
-            if entry.get("isCompactSummary") or prompt_chars > 16_000:
+            attachments = isinstance(content, list) and any(
+                not isinstance(block, dict) or block.get("type") != "text" for block in content)
+            if attachments or entry.get("isCompactSummary") or prompt_chars > 16_000:
                 reliable = False
         for call in api_calls([entry]):
             if not call.sidechain and call.context_tokens:
