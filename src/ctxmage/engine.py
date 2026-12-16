@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
 from . import billing, transcript_codex
 from .builders import builder_for
-from .build_commit import segment
+from .build_commit import historical_segments, previously_built, recover_rewrite, segment
 from .builders.heuristic import RULE_PREFIX
 from .config import Config, load_config
 from .pricing import PRICING
@@ -66,47 +68,114 @@ def ctxmage_cmd() -> str:
 # ---- build ---------------------------------------------------------------
 
 def build(store: Store, cfg: Config, session_id: str, transcript_path: str,
-          last_assistant_message: str | None = None, builder=None, *, record_session: bool = True) -> dict:
+          last_assistant_message: str | None = None, builder=None, *, record_session: bool = True,
+          lock_timeout: float | None = None) -> dict:
     """Fold every new turn of this session's transcript into the project map."""
     summary = {"session": session_id, "turns": 0, "added": 0, "updated": 0, "linked": 0,
                "fallbacks": 0, "usd": 0.0}
     journal = store.session_file(session_id, "build.json")
-    with store.lock(store.session_file(session_id, "build.lock")):
-        batch = store.read_json(journal)
-        cur = (store.read_json("cursors.json", {}) or {}).get(session_id, {})
-        if batch and batch["start"] == cur.get("offset", 0) and batch["initial"] == cur.get("segments", 0):
-            _fold(store, cfg, session_id, transcript_path, batch["last"], builder,
-                  record_session, summary, journal, batch)
-        _fold(store, cfg, session_id, transcript_path, last_assistant_message, builder,
-              record_session, summary, journal, None)
+    lock = store.session_file(session_id, "build.lock")
+    requests = store.p(store.session_file(session_id, "pending"))
+    path = Path(transcript_path)
+    queued = False
+    while True:
+        with store.lock(lock, timeout=lock_timeout) as acquired:
+            if not acquired:
+                if queued:
+                    return {**summary, "skipped": "build_in_progress"} if not summary["turns"] else summary
+                # Hand off the hook-only answer at its own transcript boundary.
+                # Retry once without waiting in case the owner just released.
+                end = path.stat().st_size if path.exists() else 0
+                name = f"{end:020d}-{'answer' if last_assistant_message else 'flush'}.json"
+                store.write_json(store.session_file(session_id, "pending/" + name), last_assistant_message)
+                queued = True
+                last_assistant_message = None
+                lock_timeout = 0
+                continue
+            batch = store.read_json(journal)
+            cur = (store.read_json("cursors.json", {}) or {}).get(session_id, {})
+            if batch and batch["start"] == cur.get("offset", 0) and batch["initial"] == cur.get("segments", 0):
+                _fold(store, cfg, session_id, transcript_path, last_assistant_message, builder,
+                      record_session, summary, journal, batch)
+            elif batch:
+                store.p(journal).unlink(missing_ok=True)
+            before = path.stat().st_size if path.exists() else 0
+            # Fold queued answers before later prompts can claim them. Leave
+            # requests on disk until their cursor has been published.
+            for request in sorted(requests.glob("*.json")):
+                end = int(request.name.split("-", 1)[0])
+                if end > before:
+                    if not path.exists() or path.stat().st_size < end:
+                        request.unlink(missing_ok=True)  # truncated transcript
+                    continue
+                cur = (store.read_json("cursors.json", {}) or {}).get(session_id, {})
+                if end >= cur.get("offset", 0):
+                    answer = store.read_json(str(request.relative_to(store.dir)))
+                    _fold(store, cfg, session_id, transcript_path, answer, builder,
+                          record_session, summary, journal, None, stop=end)
+                request.unlink(missing_ok=True)
+            _fold(store, cfg, session_id, transcript_path, last_assistant_message, builder,
+                  record_session, summary, journal, None, stop=before)
+            if path.exists() and path.stat().st_size > before and not any(requests.glob("*.json")):
+                _fold(store, cfg, session_id, transcript_path, None, builder,
+                      record_session, summary, journal, None)
+        # Check after unlocking to close the race with a skipping hook.
+        if not any(requests.glob("*.json")):
+            break
+        last_assistant_message = None
+        queued = True
+        lock_timeout = 0
     return summary
 
 
 def _fold(store, cfg, session_id, transcript_path, last_assistant_message, builder,
-          record_session, summary, journal, batch):
+          record_session, summary, journal, batch, *, stop=None):
     cur = (store.read_json("cursors.json", {}) or {}).get(session_id, {})
-    previous_offset = cur.get("offset", 0)
+    checkpoint = cur.get("offset", 0)
+    previous_offset = batch.get("read_from", checkpoint) if batch else checkpoint
+    # Hash exactly the complete records consumed by the parser. Include the
+    # replayed open turn separately so a changed prefix invalidates the cursor.
+    digest = hashlib.sha256()
     positions: list[int] = []
     entries, offset = read_new(transcript_path, previous_offset, positions=positions,
-                               stop=batch["end"] if batch else None)
-    if batch and offset != batch["end"]:
-        raise RuntimeError("Transcript changed during an interrupted build")
+                               stop=batch["end"] if batch else stop, digest=digest)
+    idle = offset == previous_offset and not entries and not last_assistant_message and not batch
+    start = cur.get("open_start") if previous_offset else None
+    prefix = []
+    prior_digest = hashlib.sha256()
+    if start is not None and not idle:
+        prefix, _ = read_new(transcript_path, start, stop=previous_offset, digest=prior_digest)
+    completed, reserved = [], 0
+    if batch:
+        valid_prefix = prior_digest.hexdigest() == batch.get("prefix")
+        if valid_prefix and offset == batch["end"] and batch.get("digest") == digest.hexdigest():
+            last_assistant_message = batch["last"]
+            completed = batch["completed"]
+            reserved = batch["reserved"] + len(completed)
+        else:
+            reserved, completed = recover_rewrite(store, session_id, batch)
+            summary["recovered_rewrite"] = True
+            # Discard the old end bound and assistant fallback. Re-read from
+            # the last cursor unless the underlying open turn also changed.
+            if not valid_prefix or offset < previous_offset:
+                previous_offset, start, prefix = 0, None, []
+                prior_digest = hashlib.sha256()
+            digest = hashlib.sha256()
+            positions = []
+            entries, offset = read_new(transcript_path, previous_offset, positions=positions, digest=digest)
+            batch = None
     prev = store.read_json("last_session.json", {}) or {}
     if record_session or not prev:
         store.write_json("last_session.json", {"session_id": session_id, "transcript_path": transcript_path,
                                                "agent": (prev.get("agent") or agent_of(transcript_path))
                                                if prev.get("session_id") == session_id
                                                else agent_of(transcript_path), "at": time.time()})
-    if offset == previous_offset and not entries and not last_assistant_message:
+    if idle:
         return summary
     nseg = int(cur.get("segments", 0))
     cursor = {"offset": offset, "segments": nseg, "open_start": None}
-    # Replay the open turn so tool outputs can still be matched to their calls.
-    # Only its newly arrived events go to the builder and evidence store.
-    start = cur.get("open_start")
-    prefix = []
-    if start is not None and previous_offset and (not positions or positions[0] >= previous_offset):
-        prefix, _ = read_new(transcript_path, start, stop=previous_offset)
+    if offset < previous_offset or (positions and positions[0] < previous_offset):
+        prefix, start = [], None
     codex = transcript_codex.is_codex(prefix or entries)
 
     def prompt(entry):
@@ -158,11 +227,17 @@ def _fold(store, cfg, session_id, transcript_path, last_assistant_message, build
         if note:
             summary["note"] = note
     if turns and batch is None:
-        batch = {"initial": nseg, "start": previous_offset, "end": offset, "last": last_assistant_message, "done": 0}
-    for index, t in enumerate(seg for turn in turns for seg in turn.parts()):
-        nseg += 1
-        if index < batch["done"]:
+        batch = {"initial": nseg, "start": checkpoint, "read_from": previous_offset, "end": offset,
+                 "last": last_assistant_message, "digest": digest.hexdigest(), "prefix": prior_digest.hexdigest(),
+                 "reserved": reserved - len(completed), "completed": completed}
+    remaining = Counter(completed)
+    if nseg and (not previous_offset or offset < previous_offset or (positions and positions[0] < previous_offset)):
+        remaining.update(historical_segments(store, session_id, nseg))
+    nseg += reserved
+    for t in (seg for turn in turns for seg in turn.parts()):
+        if previously_built(t, remaining):
             continue
+        nseg += 1
         accepted, cost = segment(store, session_id, t, nseg, builder, batch, journal)
         summary["turns"] += 1
         summary["added"] += len(accepted["add"])
@@ -350,8 +425,33 @@ def note_precompact(store: Store, cfg: Config, session_id: str, transcript_path:
     latest = latest_call(transcript_path)
     ctx = latest.context_tokens if latest else 0
     store.write_json(store.session_file(session_id, PRECOMPACT),
-                     {"ctx_before": ctx, "at": time.time(), "trigger": trigger})
+                     {"ctx_before": ctx, "at": time.time(), "trigger": trigger,
+                      "end": Path(transcript_path).stat().st_size if Path(transcript_path).exists() else 0})
     return ctx
+
+
+def _pending_excerpt(store, session_id, transcript_path, end):
+    """Bounded local context for a restore that overtakes an active build."""
+    cursor = store.read_json("cursors.json", {}).get(session_id, {})
+    if not transcript_path or cursor.get("offset", 0) >= end:
+        return ""
+    start = cursor.get("open_start")
+    if start is None:
+        start = cursor.get("offset", 0)
+    entries, _ = read_new(transcript_path, start, stop=end)
+    turns, last = extract_turns(entries)
+    if last:
+        turns.append(last)
+    if not turns:
+        return ""
+    lines = ["Recent conversation still being mapped (historical excerpts):"]
+    for turn in turns[-3:]:
+        lines.append("User: " + turn.user[:200])
+        if turn.assistant:
+            lines.append("Assistant: " + turn.assistant[-1][-350:])
+        if turn.files:
+            lines.append("Files: " + ", ".join(turn.files[-3:])[:150])
+    return "\n".join(lines) + "\n\n"
 
 
 def restore_after_compact(store: Store, cfg: Config, session_id: str, transcript_path: str | None,
@@ -365,6 +465,7 @@ def restore_after_compact(store: Store, cfg: Config, session_id: str, transcript
     store.p(path).unlink(missing_ok=True)
     pending = _take_reset(store, session_id, agent or agent_of(transcript_path), compact=True)
     entries = read_new(transcript_path, 0)[0] if transcript_path and Path(transcript_path).exists() else []
+    excerpt = _pending_excerpt(store, session_id, transcript_path, note.get("end", 0))
     focus = (pending or {}).get("focus")
     query = (pending or {}).get("query") or last_real_prompt(entries)
     text, meta = rehydration_text(store, cfg, focus=focus, query=query, budget=(pending or {}).get("budget"))
@@ -372,6 +473,11 @@ def restore_after_compact(store: Store, cfg: Config, session_id: str, transcript
                                    focus=focus, query=query, budget=cfg.restore_file_budget)
     restore = store.session_file(session_id, RESTORE_FILE)
     text = text.replace(".ctxmage/restore.md", ".ctxmage/" + restore, 1)
+    if excerpt:
+        text = (excerpt + text)[:cfg.rehydrate_max_chars]
+        full = (excerpt + full)[:40_000]
+        meta.update(chars=len(text), est_tokens=int(len(text) / 3.6))
+        fmeta["chars"] = len(full)
     store._atomic_write(restore, full)
     store._atomic_write(RESTORE_FILE, full)  # latest restore for older clients
     meta["file_chars"] = fmeta["chars"]

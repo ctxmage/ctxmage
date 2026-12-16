@@ -10,6 +10,7 @@ validates them, assigns real ids and appends the accepted ops to ops.jsonl.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os
@@ -38,6 +39,26 @@ def _lock_file(fh) -> None:
             return
         except OSError:
             time.sleep(0.1)
+
+
+def _try_lock(fh, timeout: float) -> bool:
+    """Use nonblocking OS locks so the hook can keep its own deadline."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            if fcntl is not None:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            else:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError as exc:
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return False
+            time.sleep(min(0.05, left))
 
 
 def _unlock_file(fh) -> None:
@@ -292,16 +313,20 @@ class Store:
         return f"sessions/{hashlib.sha256(sid.encode()).hexdigest()}/{name}"
 
     @contextlib.contextmanager
-    def lock(self, name=".lock"):
+    def lock(self, name=".lock", *, timeout=None):
         self.dir.mkdir(parents=True, exist_ok=True)
         gi = self.p(".gitignore")
         if not gi.exists():
             gi.write_text("*\n", encoding="utf-8")
         self.p(name).parent.mkdir(parents=True, exist_ok=True)
         with open(self.p(name), "a+b") as fh:
-            _lock_file(fh)
+            if timeout is None:
+                _lock_file(fh)
+            elif not _try_lock(fh, timeout):
+                yield False
+                return
             try:
-                yield
+                yield True
             finally:
                 _unlock_file(fh)
 

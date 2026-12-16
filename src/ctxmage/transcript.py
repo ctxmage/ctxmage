@@ -51,7 +51,7 @@ def stream_entries(path: str | Path, offset: int = 0):
 
 
 def read_new(path: str | Path, offset: int = 0, *, stop: int | None = None,
-             positions: list[int] | None = None) -> tuple[list[dict], int]:
+             positions: list[int] | None = None, digest=None) -> tuple[list[dict], int]:
     """Parse complete lines after byte `offset`. Returns (entries, new_offset).
     A trailing partial line is left for the next call. If the file shrank, start over."""
     p = Path(path)
@@ -66,6 +66,8 @@ def read_new(path: str | Path, offset: int = 0, *, stop: int | None = None,
     end = data.rfind(b"\n")
     if end < 0:
         return [], offset
+    if digest is not None:
+        digest.update(memoryview(data)[:end + 1])
     entries = []
     position = offset
     for line in data[: end + 1].splitlines(keepends=True):

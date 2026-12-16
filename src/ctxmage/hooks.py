@@ -38,7 +38,8 @@ def _finish_turn(inp, store, cfg, event):
         if event == "Stop":
             time.sleep(1.5)  # the transcript can lag Stop; SessionEnd has a short deadline
         s = engine.build(store, cfg, inp["session_id"], inp["transcript_path"],
-                         inp.get("last_assistant_message"), record_session=False)
+                         inp.get("last_assistant_message"), record_session=False,
+                         lock_timeout=0 if event == "Stop" else 0.25)
         store.append_jsonl("hook.log", {"at": time.time(), "event": event, **s})
         if s.get("fallbacks") or s.get("note"):
             issue = "builder fallback"
@@ -126,8 +127,12 @@ def on_pre_compact(inp, store, cfg):
                   "auto-compact window, because the fixed context fills it; skipped."})
             return
     before = engine.note_precompact(store, cfg, inp["session_id"], inp["transcript_path"], inp.get("trigger"))
-    # always make the map current before the cut: the restore after the compact reads it
-    engine.build(store, cfg, inp["session_id"], inp["transcript_path"], record_session=False)
+    # A busy builder can still publish after the cut. Steer with the last
+    # committed map rather than spending the hook budget waiting for it.
+    result = engine.build(store, cfg, inp["session_id"], inp["transcript_path"],
+                          record_session=False, lock_timeout=1.0)
+    if result.get("skipped"):
+        store.append_jsonl("hook.log", {"at": time.time(), "event": "PreCompact", **result})
     if AGENT == "codex":
         from . import codex_fit
         codex_fit.observe(store, inp, before=before)

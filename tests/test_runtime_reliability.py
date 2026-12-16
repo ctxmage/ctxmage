@@ -168,3 +168,178 @@ def test_doctor_works_when_project_config_is_broken(tmp_path, capsys, monkeypatc
     assert capsys.readouterr().out.count("ctxmage doctor") == 1
     cli.main(["--project", str(tmp_path), "doctor"])
     assert "TOMLDecodeError" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("replacement", ["new", "x", "a longer turn"])
+@pytest.mark.parametrize("published", [False, True])
+def test_rewrite_during_interrupted_build(tmp_path, monkeypatch, replacement, published):
+    store, path, builder = Store(tmp_path), tmp_path / "log", Builder()
+    append_turn(path, "keep")
+    append_turn(path, "old")
+    save = store.save_map
+
+    def interrupt(cmap):
+        if len(builder.calls) == 2:
+            if published:
+                save(cmap)
+            raise InterruptedError()
+        save(cmap)
+
+    monkeypatch.setattr(store, "save_map", interrupt)
+    with pytest.raises(InterruptedError):
+        engine.build(store, Config(), "s", str(path), builder=builder)
+    monkeypatch.setattr(store, "save_map", save)
+    path.write_text("")
+    append_turn(path, "keep")
+    append_turn(path, replacement)
+    engine.build(store, Config(), "s", str(path), builder=builder)
+    assert engine.build(store, Config(), "s", str(path), builder=builder)["turns"] == 0
+    assert builder.calls == ["keep", "old", replacement]
+    rows = store.read_jsonl(engine.SEGMENTS)
+    evidence = {"seg:" + row["id"]: row["text"] for row in rows}
+    assert len(evidence) == len(rows) == 2 + int(published)
+    for node in store.load_map().nodes.values():
+        if node.id != "root":
+            assert evidence[node.evidence[0]].startswith("USER: " + node.topic + "\n")
+    assert len(store.read_jsonl("ledger.jsonl")) == 3
+    assert not store.p(store.session_file("s", "build.json")).exists()
+
+
+@pytest.mark.parametrize("event", ["Stop", "SessionEnd", "PreCompact"])
+def test_busy_hook_returns_before_slow_build(tmp_path, monkeypatch, event):
+    store, path = Store(tmp_path), tmp_path / "log"
+    append_turn(path, "first")
+    engine.build(store, Config(), "s", str(path), builder=Builder())
+    append_turn(path, "second")
+    started, release = threading.Event(), threading.Event()
+
+    class Slow(Builder):
+        def build(self, turn, cmap):
+            started.set()
+            release.wait(5)
+            return super().build(turn, cmap)
+
+    monkeypatch.setattr(hooks, "AGENT", "codex")
+    inp = {"session_id": "s", "transcript_path": str(path), "trigger": "auto"}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        job = pool.submit(engine.build, store, Config(), "s", str(path), builder=Slow())
+        try:
+            assert started.wait(2)
+            pool.submit(hooks.HANDLERS[event], inp, store, Config(build_min_tokens=0)).result(timeout=3)
+            assert not job.done()
+            assert len(store.load_map().nodes) == 2
+        finally:
+            release.set()
+        assert job.result()["turns"] == 1
+    assert len(store.read_jsonl("ledger.jsonl")) == 2
+
+
+def test_truncated_batch_retains_prior_cursor(tmp_path, monkeypatch):
+    store, path, builder = Store(tmp_path), tmp_path / "log", Builder()
+    append_turn(path, "prior")
+    engine.build(store, Config(), "s", str(path), builder=builder)
+    prior = path.read_bytes()
+    append_turn(path, "stale")
+    with monkeypatch.context() as patch:
+        def interrupt(*args):
+            raise InterruptedError()
+        patch.setattr(store, "save_map", interrupt)
+        with pytest.raises(InterruptedError):
+            engine.build(store, Config(), "s", str(path), builder=builder)
+    path.write_bytes(prior)
+    assert engine.build(store, Config(), "s", str(path), builder=builder)["recovered_rewrite"]
+    assert not store.p(store.session_file("s", "build.json")).exists()
+    append_turn(path, "latest")
+    engine.build(store, Config(), "s", str(path), builder=builder)
+    assert builder.calls == ["prior", "stale", "latest"]
+    assert [row["id"] for row in store.read_jsonl(engine.SEGMENTS)] == ["s.1", "s.2"]
+
+
+def test_busy_claude_precompact_uses_last_committed_map(tmp_path, monkeypatch, capsys):
+    store, path = Store(tmp_path), tmp_path / "log"
+    append_turn(path, "available")
+    engine.build(store, Config(), "s", str(path), builder=Builder())
+    monkeypatch.setattr(hooks, "AGENT", "claude")
+    with store.lock(store.session_file("s", "build.lock")):
+        hooks.on_pre_compact({"session_id": "s", "transcript_path": str(path), "trigger": "manual"},
+                             store, Config())
+    assert "available" in capsys.readouterr().out
+    assert store.read_jsonl("hook.log")[-1]["skipped"] == "build_in_progress"
+
+
+@pytest.mark.parametrize("mode", ["grew", "fallback", "restore"])
+def test_active_build_catches_last_turn(tmp_path, monkeypatch, mode):
+    store, path = Store(tmp_path), tmp_path / "log"
+    append_turn(path, "first")
+    started, release = threading.Event(), threading.Event()
+
+    class Slow(Builder):
+        def build(self, turn, cmap):
+            started.set()
+            release.wait(6)
+            return super().build(turn, cmap)
+
+    builder = Slow()
+    monkeypatch.setattr(hooks, "AGENT", "codex")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(engine.build, store, Config(), "s", str(path), builder=builder)
+        try:
+            assert started.wait(2)
+            if mode == "fallback":
+                with path.open("a") as f:
+                    f.write('{"type":"user","uuid":"final","message":{"content":"last question"}}\n')
+                result = engine.build(store, Config(), "s", str(path), "late reply", lock_timeout=0)
+                assert result["skipped"] == "build_in_progress"
+            else:
+                append_turn(path, "last question")
+            if mode == "restore":
+                inp = {"session_id": "s", "transcript_path": str(path), "trigger": "auto"}
+                hooks.on_pre_compact(inp, store, Config())
+                text = engine.restore_after_compact(store, Config(), "s", str(path), agent="codex")
+                assert "last question" in text
+                assert len(store.load_map().nodes) == 1
+        finally:
+            release.set()
+        job.result()
+    assert builder.calls == ["first", "last question"]
+    if mode == "fallback":
+        assert "late reply" in store.read_jsonl(engine.SEGMENTS)[-1]["text"]
+    assert engine.build(store, Config(), "s", str(path), builder=builder)["turns"] == 0
+
+
+def test_rewritten_prefix_reuses_historical_segments(tmp_path, monkeypatch):
+    store, path, builder = Store(tmp_path), tmp_path / "log", Builder()
+    append_turn(path, "unchanged")
+    append_turn(path, "old")
+    engine.build(store, Config(), "s", str(path), builder=builder)
+    append_turn(path, "stale")
+    def interrupt(*args):
+        raise InterruptedError()
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "save_map", interrupt)
+        with pytest.raises(InterruptedError):
+            engine.build(store, Config(), "s", str(path), builder=builder)
+    path.write_text("")
+    append_turn(path, "unchanged")
+    append_turn(path, "new")
+    append_turn(path, "fresh")
+    engine.build(store, Config(), "s", str(path), builder=builder)
+    assert builder.calls == ["unchanged", "old", "stale", "new", "fresh"]
+    assert len(store.read_jsonl("ledger.jsonl")) == 5
+    assert len(store.read_jsonl(engine.SEGMENTS)) == 4
+
+
+def test_queued_fallbacks_stay_with_their_prompts(tmp_path):
+    store, path = Store(tmp_path), tmp_path / "log"
+    with store.lock(store.session_file("s", "build.lock")):
+        for i in range(2):
+            with path.open("a") as f:
+                f.write(json.dumps({"type": "user", "uuid": str(i),
+                                    "message": {"content": f"question {i}"}}) + "\n")
+            engine.build(store, Config(), "s", str(path), f"answer {i}", lock_timeout=0)
+    # A replacement process drains both requests even if the original owner exited.
+    engine.build(store, Config(), "s", str(path), builder=Builder())
+    rows = store.read_jsonl(engine.SEGMENTS)
+    assert len(rows) == 2
+    for i, row in enumerate(rows):
+        assert f"question {i}" in row["text"] and f"answer {i}" in row["text"]
