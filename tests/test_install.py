@@ -203,6 +203,7 @@ def test_setup_cli_dispatches_without_opening_project_store(monkeypatch):
 
 @pytest.fixture
 def public_defaults(monkeypatch):
+    monkeypatch.setenv("CTXMAGE_CODEX_GROWTH_LIMIT", "1")
     monkeypatch.setattr(codex_setup, "supports_body_scope", lambda: True)
     from ctxmage import config
     monkeypatch.setattr(config, "addon_defaults", lambda: {})   # no add-on, whatever is installed

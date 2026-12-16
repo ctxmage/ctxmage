@@ -106,7 +106,9 @@ Work as usual. There's nothing to run. Both Claude Code and Codex update the map
 
 After compaction, ctxmage restores relevant context from the map so you can keep working. Your agent can recall earlier details whenever it needs them.
 
-Setup keeps any auto-compact limit you've already set.
+Starting or resuming a session also retries unfinished map updates from other sessions in the same project. If the map stops updating, run `ctxmage doctor` in the project to check for unresolved hook failures.
+
+Setup keeps any auto-compact limit you've already set. Codex uses its own defaults unless you opt in to a conversation growth limit.
 
 ### Claude Code
 
@@ -126,6 +128,8 @@ To start a fresh conversation instead, run `/ctxmage:map-reset [focus]`, then `/
 | `/ctxmage:update` | Update to the latest release (also `ctxmage update`) |
 
 ### Codex
+
+Set `CTXMAGE_CODEX_GROWTH_LIMIT=1` during setup only if every Codex client sharing your configuration supports `body_after_prefix`. Setup remembers your choice and budget across updates. Set it to `0` during setup to disable the limit.
 
 Ask Codex to recall earlier details, show the map, choose a focus, or report savings in plain language. Your agent can use recall throughout the session.
 
@@ -172,7 +176,7 @@ Put settings in `<project>/.ctxmage/config.toml`, or set them as `CTXMAGE_<NAME>
 | `nudge_threshold` | `200000` | Conversation size, in tokens, at which the hint appears |
 | `rehydrate_budget` | `2000` | Size of the context a restore adds, in tokens |
 | `restore_file_budget` | `3000` | Size of the fuller restore file Claude can read, in tokens |
-| `compact_window` | Claude Code `200000`, Codex `130000` | Claude Code counts the whole context. Supported Codex clients count conversation growth. Set `CTXMAGE_COMPACT_WINDOW` before setup (minimum `100000` tokens). |
+| `compact_window` | Claude Code `200000`, Codex opt-in `130000` | Set `CTXMAGE_COMPACT_WINDOW` before setup to choose the Claude Code window or Codex growth limit (minimum `100000` tokens). |
 | `build_min_tokens` | `50000` | Skip building until the conversation passes this size; `0` builds from the first turn |
 | `restore_on_compact` | `true` | Add the map's context after every compact |
 | `steer_compact` | `true` | Give the map to `/compact` as instructions for its summary |

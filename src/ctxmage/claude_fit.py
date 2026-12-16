@@ -8,9 +8,9 @@ such a setup every compaction leaves the context over the line, and Claude Code 
 "Autocompact is thrashing".
 
 Two guards:
-- the window ctxmage writes is at least the largest fixed context seen plus room for a
+- the window ctxmage writes is at least the largest recent eligible input plus room for a
   conversation (`window_for`), at setup (from recent sessions) and whenever a session shows a
-  larger one (`raise_window`). A window the user set is never changed.
+  different one (`fit_window`). A window the user set is never changed.
 - a PreCompact hook blocks an automatic compaction that couldn't free real room (`futile`), as
   long as the context is still far from the model's limit; near the limit the API has refused or
   soon will, and blocking would fail the request instead. Claude Code then carries on uncompacted.
@@ -22,16 +22,20 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 from .compact_point import MARGIN, claude_trigger, native_1m
 from .config import MIN_FREE
+from .settings_io import settings_lock, snapshot, write_json
 
 ROOM = 130_000          # conversation tokens a fitted window leaves before compaction
 AFTER = 15_000          # what a compaction leaves besides the fixed part: summary + restored map
 NEAR_LIMIT = 50_000     # this close to the model's context limit, never block
 STEP = 50_000
-FIXED_KEY = "claude_fixed_tokens"
+HISTORY = "claude_fit_samples"
+FLOOR = "claude_window_floor"
+MAX_AGE = 14 * 86400
 NOTICE = "fit_notice.json"
 
 
@@ -48,91 +52,102 @@ def limit_for(model: str) -> int:
     return 1_000_000 if native_1m(model) and not off else 200_000
 
 
-def futile(context: int, fixed: int, trigger: int, model: str) -> bool:
+def futile(context: int, fixed: int, trigger: int, model: str, *, observed=False) -> bool:
     """Would this automatic compaction leave too little room under the trigger to be worth it?"""
     if fixed <= 0 or context >= limit_for(model) - NEAR_LIMIT:
         return False
-    return trigger - (fixed + AFTER) < MIN_FREE
+    return trigger - (fixed if observed else fixed + AFTER) < MIN_FREE
 
 
 def recent_fixed(projects: Path, sessions: int = 20) -> int:
-    """The largest fixed context among the most recent Claude Code sessions on this machine."""
-    from .transcript import api_calls
+    """Ignore stale transcripts and inputs dominated by one-off user content."""
+    from .engine import first_input
+    cutoff = time.time() - MAX_AGE
     try:
-        files = sorted(projects.glob("*/*.jsonl"), key=lambda p: p.stat().st_mtime)[-sessions:]
+        files = sorted((p.stat().st_mtime, p) for p in projects.glob("*/*.jsonl"))
     except OSError:
         return 0
     best = 0
-    for f in files:
-        entries = []
+    for modified, path in files[-sessions:]:
+        if modified < cutoff:
+            continue
         try:
-            with open(f, "rb") as fh:
-                for line in fh:
-                    try:
-                        entries.append(json.loads(line))
-                    except (ValueError, UnicodeDecodeError):
-                        continue
-                    if b'"usage"' in line and b'"assistant"' in line:
-                        break
+            tokens, reliable = first_input(path)
         except OSError:
             continue
-        main = [c for c in api_calls(entries) if not c.sidechain]
-        if main:
-            best = max(best, main[0].context_tokens)
+        if reliable:
+            best = max(best, tokens)
     return best
 
 
-def raise_window(fixed: int) -> tuple[int, int] | None:
-    """Record `fixed` and, if the window ctxmage wrote is too small for it, raise it in
-    settings.json. Returns (old, new) when it raised it; None otherwise. Only a window ctxmage
-    wrote and the user hasn't since changed is touched."""
+def fit_window(fixed: int, session_id: str) -> tuple[int, int] | None:
+    """Fit only our own window to recent independent sessions, under the setup lock."""
     from .claude_setup import WINDOW_KEY, _claude_home, _user_set_window, save_setup_state, setup_state
-    state = setup_state()
-    if fixed <= state.get(FIXED_KEY, 0):
+    # Atomic state reads allow a lock-free fast path for subsequent turns.
+    current = setup_state()
+    history = current.get(HISTORY, {})
+    if "claude_" + WINDOW_KEY not in current or (
+            session_id in history and all(v[0] > time.time() - MAX_AGE for v in history.values())):
         return None
-    state[FIXED_KEY] = fixed
-    ours = state.get("claude_" + WINDOW_KEY)
-    settings = _claude_home() / "settings.json"
-    try:
-        data = json.loads(settings.read_text(encoding="utf-8-sig")) if settings.exists() else {}
-    except (OSError, ValueError):
-        data = {}
-    new = window_for(fixed, ours or 0)
-    if ours is None or data.get(WINDOW_KEY) != ours or _user_set_window(data) or new <= ours:
+    with settings_lock():
+        state = setup_state()
+        ours = state.get("claude_" + WINDOW_KEY)
+        if ours is None:
+            return None
+        now = time.time()
+        samples = {key: pair for key, pair in state.get(HISTORY, {}).items()
+                   if pair[0] > now - MAX_AGE}
+        if session_id in samples and samples == state.get(HISTORY):
+            return None
+        settings = _claude_home() / "settings.json"
+        raw = snapshot(settings)
+        if raw is None:
+            return None
+        data = json.loads(raw.decode("utf-8-sig"))
+        if data.get(WINDOW_KEY) != ours or _user_set_window(data):
+            return None
+        samples[session_id] = [now, fixed]
+        state[HISTORY] = dict(list(samples.items())[-20:])
+        peak = max(pair[1] for pair in state[HISTORY].values())
+        # Older installations did not record the configured minimum. Keep
+        # their window until setup can establish ownership of the floor.
+        new = window_for(peak, state.setdefault(FLOOR, ours))
+        if new != ours:
+            data[WINDOW_KEY] = new
+            write_json(settings, data, raw)
+            state["claude_" + WINDOW_KEY] = new
         save_setup_state(state)
-        return None
-    data[WINDOW_KEY] = new
-    settings.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    state["claude_" + WINDOW_KEY] = new
-    save_setup_state(state)
-    return ours, new
+        return (ours, new) if new != ours else None
 
 
 def note(store, session_id: str, fixed: int, raised: tuple[int, int] | None, blocked: bool) -> None:
     """Leave a message for this session's next prompt (`take_note`), at most once per session."""
-    n = store.read_json(NOTICE, {}) or {}
+    n = store.read_json(store.session_file(session_id, NOTICE), {}) or {}
     if session_id in n.get("told", []):
         return
     pending = n.get("pending") or {}
     n["pending"] = {"session": session_id, "fixed": fixed, "raised": raised or pending.get("raised"),
                     "blocked": blocked or pending.get("blocked", False)}
-    store.write_json(NOTICE, n)
+    store.write_json(store.session_file(session_id, NOTICE), n)
 
 
 def take_note(store, session_id: str) -> str | None:
-    s = store.read_json(NOTICE, {}) or {}
+    s = store.read_json(store.session_file(session_id, NOTICE), {}) or {}
     n = s.get("pending")
     if not n or n.get("session") != session_id:
         return None
     s["pending"] = None
     s["told"] = (s.get("told") or [])[-50:] + [session_id]
-    store.write_json(NOTICE, s)
+    store.write_json(store.session_file(session_id, NOTICE), s)
     k = lambda v: f"{round(v / 1000)}K"
     text = (f"ctxmage: this setup sends about {k(n['fixed'])} tokens with every request before the "
             "conversation starts (system prompt, tools, plugins, connectors, CLAUDE.md). Compaction can't "
             "shrink that part.")
     if n.get("raised"):
         old, new = n["raised"]
+        if new < old:
+            return (f"ctxmage: auto-compact window lowered from {k(old)} to {k(new)} "
+                    "as older sessions aged out. New sessions use this window.")
         text += f" Auto-compact window raised from {k(old)} to {k(new)} so compaction has room to work"
         text += "; new sessions use it." if n.get("blocked") else "."
     if n.get("blocked"):
@@ -143,8 +158,8 @@ def take_note(store, session_id: str) -> str | None:
 def check_session(store, session_id: str, transcript_path: str) -> None:
     """Stop hook: once per session, fit the window to this session's fixed context."""
     from . import engine
-    fixed = engine.session_base(store, session_id, transcript_path)
-    raised = raise_window(fixed) if fixed else None
+    fixed = engine.session_base(store, session_id, transcript_path, fitting=True)
+    raised = fit_window(fixed, session_id) if fixed else None
     if raised:
         note(store, session_id, fixed, raised, blocked=False)
 
@@ -152,21 +167,45 @@ def check_session(store, session_id: str, transcript_path: str) -> None:
 def pre_compact(store, inp: dict) -> bool:
     """PreCompact hook: True to block this automatic compaction because it couldn't free room."""
     from . import engine
-    from .transcript import api_calls
     if inp.get("trigger") != "auto":
         return False
-    entries = engine.tail_entries(inp["transcript_path"])
-    main = [c for c in api_calls(entries) if not c.sidechain]
-    if not main:
+    path = inp["transcript_path"]
+    latest = engine.latest_call(path)
+    # Claude can launch PreCompact before flushing its first usage record.
+    if not latest:
+        for delay in (0.1, 0.25, 0.5):
+            time.sleep(delay)
+            latest = engine.latest_call(path)
+            if latest:
+                break
+    if not latest:
         return False
-    fixed = engine.session_base(store, inp["session_id"], inp["transcript_path"])
+    fixed = engine.session_base(store, inp["session_id"], path, fitting=True)
+    reliable = bool(fixed)
+    if not reliable:
+        # A long opening prompt can be compacted. If it was followed by
+        # a cut, use the observed post-cut context for this guard only.
+        from .transcript import api_calls, stream_entries
+        after_cut = False
+        for entry, _ in stream_entries(path):
+            if entry.get("subtype") == "compact_boundary":
+                after_cut, fixed = True, 0
+            elif after_cut:
+                for call in api_calls([entry]):
+                    if not call.sidechain and call.context_tokens:
+                        fixed, after_cut = call.context_tokens, False
     project = Path(inp["cwd"]) if inp.get("cwd") else None
     # The settings may hold a window this session hasn't picked up (a live reload is not
     # documented), but an automatic compaction only fires at or above the trigger in use.
-    trigger = min(claude_trigger(main[-1].model, project, ours=-1), main[-1].context_tokens)
-    if not futile(main[-1].context_tokens, fixed, trigger, main[-1].model):
+    trigger = min(claude_trigger(latest.model, project, ours=-1), latest.context_tokens)
+    if not futile(latest.context_tokens, fixed, trigger, latest.model, observed=not reliable):
         return False
-    note(store, inp["session_id"], fixed, raise_window(fixed), blocked=True)
+    try:
+        raised = fit_window(fixed, inp["session_id"]) if reliable else None
+    except (OSError, ValueError, RuntimeError):
+        # A concurrent settings edit must not disable this session's guard.
+        raised = None
+    note(store, inp["session_id"], fixed, raised, blocked=True)
     store.append_jsonl("ledger.jsonl", {"kind": "compact_blocked", "session": inp["session_id"],
-                                        "context": main[-1].context_tokens, "fixed": fixed, "trigger": trigger})
+                                        "context": latest.context_tokens, "fixed": fixed, "trigger": trigger})
     return True

@@ -289,6 +289,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("telemetry", help="anonymous usage reports: show what is sent, turn them off")
     s.add_argument("action", nargs="?", default="status",
                    choices=["status", "show", "send", "off", "on", "detailed", "basic", "reset-id", "forget"])
+    sub.add_parser("doctor", help="show unresolved hook failures for this project")
     sub.add_parser("version", help="the installed edition and version")
     s = sub.add_parser("update", help="update installer-managed ctxmage and refresh its agent setup")
     s.add_argument("--dry-run", action="store_true", help="show the steps without running them")
@@ -300,6 +301,12 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     from .hooks import utf8_stdio
     utf8_stdio()
+    if args.cmd == "doctor":
+        from . import health
+        from .store import Store
+        import os
+        health.report(Store(args.project or os.getenv("CLAUDE_PROJECT_DIR") or os.getcwd()))
+        return 0
     if args.cmd == "version":
         print(version_line())
         return 0

@@ -22,15 +22,16 @@ class Responses(BaseHTTPRequestHandler):
         self.end_headers()
         rid = f"resp{self.server.calls}"
         self.event("response.created", response={"id": rid})
-        if self.server.calls == 1:
+        step = self.server.calls - 1
+        if step in self.server.tools:
             # Force a second sampling step without executing any command.
-            item = dict(type="function_call", call_id="c1", name="unknown", arguments="{}", id="item1")
+            item = dict(type="function_call", call_id=f"c{step}", name="unknown", arguments="{}", id=f"item{step}")
         else:
-            item = dict(type="message", id="item2", role="assistant",
+            item = dict(type="message", id=f"item{step}", role="assistant",
                         content=[dict(type="output_text", text="done")])
         self.event("response.output_item.added", item=item)
         self.event("response.output_item.done", item=item)
-        n = self.server.tokens
+        n = self.server.inputs[step]
         usage = dict(input_tokens=n, output_tokens=10, total_tokens=n + 10)
         self.event("response.completed", response=dict(id=rid, status="completed", usage=usage))
 
@@ -40,14 +41,16 @@ class Responses(BaseHTTPRequestHandler):
 
 
 @pytest.mark.parametrize("model,tokens", [("gpt-6.2-sol", 275_000), ("gpt-5.5", 215_000)])
-def test_codex_compaction_matches_native_on_first_tool_step(tmp_path, model, tokens):
+def test_codex_compaction_matches_native_on_first_tool_step(tmp_path, model, tokens, monkeypatch):
+    monkeypatch.setenv("CTXMAGE_CODEX_GROWTH_LIMIT", "1")
+
     def run(mode):
         home = tmp_path / mode
         home.mkdir()
         path = home / "config.toml"
         path.write_text("" if mode == "native" else
                         "model_auto_compact_token_limit = 200000  # set by ctxmage setup\n")
-        if mode == "migrated":
+        if mode in ("migrated", "repeated"):
             assert codex_setup.write_compact_limit(path) == "set"
         with path.open("a") as f:
             f.write(f'''model_provider = "localtest"
@@ -65,16 +68,29 @@ stream_max_retries = 0
             ["codex", "exec", "--skip-git-repo-check", "--ephemeral", "hello"],
             cwd=home, env=dict(PATH=os.environ["PATH"], HOME=str(home), CODEX_HOME=str(home)),
             capture_output=True, timeout=20, check=True)
-        return server.calls, b"context compacted" in result.stderr
+        return server.calls, result.stderr.count(b"context compacted")
 
     with HTTPServer(("127.0.0.1", 0), Responses) as server:
-        server.tokens = tokens
+        server.inputs = [tokens] * 4
+        server.tools = {0}
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            assert run("native") == (2, False)
-            assert run("legacy") == (3, True)
-            assert run("migrated") == (2, False)
+            assert run("native") == (2, 0)
+            assert run("legacy") == (3, 1)
+            assert run("migrated") == (2, 0)
+            if model == "gpt-6.2-sol":
+                # 88 tool steps, growing by 20K each step. After seven
+                # increments the 130K budget is spent. Expect a summary
+                # then a return to the original 275K prefix each time.
+                server.inputs, server.tools = [], set()
+                for step in range(88):
+                    server.tools.add(len(server.inputs))
+                    server.inputs.append(tokens + (step % 8) * 20_000)
+                    if step % 8 == 7:
+                        server.inputs.append(server.inputs[-1])
+                server.inputs.append(tokens)
+                assert run("repeated") == (100, 11)  # 88 tools + 11 cuts + final answer
         finally:
             server.shutdown()
             thread.join()
