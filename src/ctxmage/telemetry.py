@@ -501,10 +501,17 @@ def _send(state: dict, cfg, queue: list[dict], now: float) -> tuple[bool, int, l
     body = report(state, daily + queue)
     if not body:
         return False, 0, []
+    started = time.monotonic()
     ok = post(endpoint(), body)
     if ok:
         with open(state_dir() / "telemetry-sent.jsonl", "a", encoding="utf-8") as f:
             f.write(json.dumps({"at": now, "report": body}) + "\n")
+        if (state_dir() / "leaderboard.json").is_file():
+            from . import leaderboard
+            try:
+                leaderboard.after_report(body, TIMEOUT_S - (time.monotonic() - started))
+            except (OSError, ValueError, KeyError, AttributeError, TypeError):
+                pass  # a separate publication failure must never duplicate a sent report
     return ok, len(body["events"]), days
 
 
@@ -587,6 +594,8 @@ def forget() -> str:
             if not ok:
                 return "could not reach the server; nothing was changed, try again later"
             msg = "the server deleted this install's reports"
+            if url == ENDPOINT and _read("leaderboard.json", {}).get("installation") == state["install_id"]:
+                (state_dir() / "leaderboard.json").unlink(missing_ok=True)
         _new_id(state)
         save_state(state)
         _write("telemetry-queue.json", [])

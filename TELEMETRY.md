@@ -46,6 +46,16 @@ If you want to help more, `ctxmage telemetry detailed` adds a little more to eac
 
 In `ctxmage telemetry show`, the detailed fields are the `detail` objects and the `project` events. `ctxmage telemetry forget` asks the server to delete everything sent under your install ID, at either level.
 
+## Public leaderboard
+
+Basic and detailed reports never enroll you. Run `ctxmage leaderboard join` to read the disclosure. Confirm only if you want to publish scores from up to 90 days of already sent restores and future reports. Joining requires usage reports to the standard endpoint. Scores appear after the daily refresh once you reach five matching restores and 100,000 estimated baseline tokens. Claude Code and Codex share a profile when they share an installation ID.
+
+The public list shows a generated alias and rounded estimates of the input tokens, percentage and API value saved. Anyone can filter by period, agent, model family and billing type. Those filters can reveal patterns of use even when very few people join. Demo profiles have no competitive rank and contribute nothing to community totals.
+
+For this optional feature the CLI makes a separate request to `https://api.brainstorm-map.com/functions/v1/ctxmage-leaderboard/v1/publish`. It sends the installation ID, random restore IDs from your sent reports, a consent version and a random membership secret. The server stores a hash of that secret. Keep both `leaderboard.json` and `telemetry-sent.jsonl` in your ctxmage configuration directory private. The website does not need either file for enrollment.
+
+Use `ctxmage leaderboard status` to see your alias and `ctxmage leaderboard sync` to retry publication. Turning off reports pauses future updates. To remove an existing profile run `ctxmage leaderboard leave`. It sends the installation ID and secret to `/v1/leave` even if reports are off. A failed withdrawal pauses updates and can be retried. A successful withdrawal clears public scores after up to one minute of caching. Copies others have saved may persist. Changing your installation ID does not transfer membership. Withdraw the old profile before joining again.
+
 ## What is never sent
 
 - Your prompts, Claude's or Codex's replies, or any text from the map
@@ -57,4 +67,4 @@ In `ctxmage telemetry show`, the detailed fields are the `detail` objects and th
 
 ## Where it goes
 
-Reports go over HTTPS to `https://api.brainstorm-map.com/functions/v1/ctxmage-telemetry`, run by the ctxmage authors. It checks each report against the schema and stores the fields above, and nothing else. We use the data only to improve ctxmage and to publish totals, such as overall savings across all users. We never sell or share individual records.
+Reports go over HTTPS to `https://api.brainstorm-map.com/functions/v1/ctxmage-telemetry`, run by the ctxmage authors. It checks each report against the schema and stores the fields above, and nothing else. We use reports to improve ctxmage and publish community totals. Only users who explicitly join the leaderboard publish scores under an alias. We never sell data or publish individual restore records.

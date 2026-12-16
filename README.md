@@ -168,6 +168,10 @@ Run `ctxmage telemetry show` to preview the next report locally. You can disable
 
 `ctxmage telemetry send` sends the report now instead of waiting for the daily one. `CTXMAGE_TELEMETRY=0` or `DO_NOT_TRACK=1` turn it off too. [TELEMETRY.md](TELEMETRY.md) lists every field, and [telemetry/schema.json](telemetry/schema.json) is the exact format the server accepts.
 
+## Public leaderboard
+
+Participation is optional and off by default. Run `ctxmage leaderboard join` to review what becomes public and how to confirm. Use `ctxmage leaderboard status` to check your alias and `ctxmage leaderboard leave` to withdraw. [How public scores work](TELEMETRY.md#public-leaderboard).
+
 ## Settings
 
 Put settings in `<project>/.ctxmage/config.toml`, or set them as `CTXMAGE_<NAME>` environment variables:

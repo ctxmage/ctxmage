@@ -200,6 +200,8 @@ def cmd_telemetry(store, cfg, args):
                "on": "Usage reports are on (basic level).",
                "detailed": "Usage reports are on at the detailed level (see TELEMETRY.md).",
                "basic": "Usage reports are on at the basic level."}[act])
+        if act == "off" and T._read("leaderboard.json", {}):
+            print("To remove your public leaderboard profile, run ctxmage leaderboard leave.")
         return
     if act == "reset-id":
         print(f"ctxmage: {T.reset_id()}.")
@@ -286,6 +288,9 @@ def main(argv=None) -> int:
     s.add_argument("--transcript", nargs="*", help="transcripts for --what-if (default: last session)")
     s.add_argument("--all", action="store_true", help="--what-if over every session of this project")
     s.add_argument("--budget", type=int, help="restore size in tokens for --what-if")
+    s = sub.add_parser("leaderboard", help="manage optional public savings rankings")
+    s.add_argument("action", nargs="?", default="status", choices=["status", "join", "leave", "sync"])
+    s.add_argument("--confirm-public", action="store_true", help="publish 90 days of savings and future results")
     s = sub.add_parser("telemetry", help="anonymous usage reports: show what is sent, turn them off")
     s.add_argument("action", nargs="?", default="status",
                    choices=["status", "show", "send", "off", "on", "detailed", "basic", "reset-id", "forget"])
@@ -301,6 +306,9 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     from .hooks import utf8_stdio
     utf8_stdio()
+    if args.cmd == "leaderboard":
+        from . import leaderboard
+        return leaderboard.run(args.action, args.confirm_public)
     if args.cmd == "doctor":
         from . import health
         from .store import Store
