@@ -50,6 +50,20 @@ def test_automatic_compact_block_continues_turn(tmp_path):
     command = shlex.join([sys.executable, "-m", "ctxmage.hooks", "PreCompact", "claude"])
     settings = {"hooks": {"PreCompact": [{"matcher": "auto", "hooks": [
         {"type": "command", "command": command}]}]}}
+    # Exercise the actual registered async startup command on an orphaned reply.
+    from ctxmage import engine
+    from ctxmage.store import Store
+    store = Store(tmp_path)
+    previous = tmp_path / "previous.jsonl"
+    previous.write_text(json.dumps({"type": "user", "uuid": "old",
+                                    "message": {"content": "previous request"}}) + "\n")
+    with store.lock(store.session_file("old", "build.lock")):
+        engine.build(store, engine.Config(), "old", str(previous), "previous response", lock_timeout=0)
+    manifest = Path(__file__).resolve().parents[1] / "hooks/hooks.json"
+    group = next(g for g in json.loads(manifest.read_text())["hooks"]["SessionStart"]
+                 if "startup" in g["matcher"])
+    group["hooks"][0]["command"] = shlex.join([sys.executable, "-m", "ctxmage.hooks", "Recover", "claude"])
+    settings["hooks"]["SessionStart"] = [group]
     with HTTPServer(("127.0.0.1", 0), Messages) as server:
         server.sample, server.calls = sample, 0
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -57,6 +71,7 @@ def test_automatic_compact_block_continues_turn(tmp_path):
         try:
             env = dict(HOME=str(tmp_path), PATH=os.environ["PATH"], CI="1",
                        CLAUDE_CONFIG_DIR=str(tmp_path / ".claude"),
+                       CTXMAGE_CONFIG_DIR=os.environ["CTXMAGE_CONFIG_DIR"],
                        PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
                        ANTHROPIC_BASE_URL=f"http://127.0.0.1:{server.server_port}",
                        ANTHROPIC_API_KEY="local-test", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
@@ -70,6 +85,7 @@ def test_automatic_compact_block_continues_turn(tmp_path):
             thread.join()
     assert result.returncode == 0 and "finished" in result.stdout, result
     assert server.calls == 2
+    assert any("previous response" in row["text"] for row in store.read_jsonl(engine.SEGMENTS))
     assert "compact_blocked" in (tmp_path / ".ctxmage/ledger.jsonl").read_text()
     logs = list((tmp_path / ".claude/projects").glob("*/*.jsonl"))
     assert logs and all(json.loads(line).get("subtype") != "compact_boundary"

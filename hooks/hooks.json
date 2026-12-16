@@ -7,6 +7,7 @@
       {"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/ctxmage-hook\" SessionEnd", "timeout": 5}]}
     ],
     "SessionStart": [
+      {"matcher": "startup|resume|clear", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/ctxmage-hook\" Recover", "async": true, "timeout": 120}]},
       {"matcher": "clear|compact", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/ctxmage-hook\" SessionStart", "timeout": 30}]}
     ],
     "UserPromptSubmit": [

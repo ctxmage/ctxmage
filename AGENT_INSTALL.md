@@ -17,7 +17,7 @@ Say this in your own words, briefly:
 
 - ctxmage installs into its own Python environment (`~/.local/share/ctxmage/venv`, or `%LOCALAPPDATA%\ctxmage\venv` on Windows). It doesn't touch PATH or shell profiles, and it backs up every agent config file it changes, printing where.
 - **Claude Code:** it adds the ctxmage plugin (user scope) and, in `~/.claude/settings.json`, permission to run `ctxmage` commands and a 5-second exit budget for its final hook.
-- **Codex:** it adds six hooks to `~/.codex/hooks.json`, which run ctxmage at session start, on each prompt, after each turn (in the background), around compaction, and at session end. It also adds the ctxmage skill to `~/.agents/skills/ctxmage/`. Codex asks the user to approve new hooks once.
+- **Codex:** it configures hooks in `~/.codex/hooks.json`, which run ctxmage at session start (including background recovery), on each prompt, after each turn (in the background), around compaction, and at session end. It also adds the ctxmage skill to `~/.agents/skills/ctxmage/`. Codex asks the user to approve new hooks once.
 - It makes no model calls and needs no API key. The map stays in each project's folder.
 - It sends a small anonymous daily report of the savings (numbers only, never code, prompts or file names). It's on by default and can be turned off any time with `ctxmage telemetry off`. Details: https://github.com/ctxmage/ctxmage/blob/main/TELEMETRY.md
 

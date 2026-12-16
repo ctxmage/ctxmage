@@ -343,3 +343,50 @@ def test_queued_fallbacks_stay_with_their_prompts(tmp_path):
     assert len(rows) == 2
     for i, row in enumerate(rows):
         assert f"question {i}" in row["text"] and f"answer {i}" in row["text"]
+
+
+def test_partial_line_does_not_repeat_mapped_turn(tmp_path):
+    store, path, cfg = Store(tmp_path), tmp_path / "log", Config()
+    append_turn(path, "already mapped")
+    engine.build(store, cfg, "s", str(path), builder=Builder())
+    with path.open("a") as f:
+        f.write('{"type":"user","message":{"content":"next')
+    engine.note_precompact(store, cfg, "s", str(path), "auto")
+    with path.open("a") as f:
+        f.write(' turn"}}\n')
+    text = engine.restore_after_compact(store, cfg, "s", str(path))
+    assert "already mapped" in text
+    assert "still being mapped" not in text
+    assert "next turn" not in text
+
+
+@pytest.mark.parametrize("summary", ["short", "minimal"])
+def test_restore_preserves_whole_map_lines_and_latest_excerpt(tmp_path, summary):
+    store, path = Store(tmp_path), tmp_path / "log"
+    cfg = Config(compact_summary=summary, rehydrate_max_chars=1500)
+    for i in range(12):
+        append_turn(path, f"mapped task {i} " + "x" * 60)
+    engine.build(store, cfg, "s", str(path), builder=Builder())
+    for i in range(3):
+        append_turn(path, f"pending {i} " + "y" * 90)
+    engine.note_precompact(store, cfg, "s", str(path), "auto")
+    text = engine.restore_after_compact(store, cfg, "s", str(path))
+    full = store.p(engine.RESTORE_FILE).read_text()
+    assert len(text) <= cfg.rehydrate_max_chars
+    assert "Assistant: pending 2 " + "y" * 90 in text
+    assert "mapped task" in text
+    assert text.endswith("…[truncated to fit]")
+    assert all(line in full.splitlines() for line in text.splitlines() if "mapped task" in line)
+    assert store.read_jsonl("ledger.jsonl")[-1]["chars"] == len(text)
+
+
+def test_restore_drops_excerpt_when_only_map_fits(tmp_path):
+    store, path, cfg = Store(tmp_path), tmp_path / "log", Config()
+    append_turn(path, "keep this map entry")
+    engine.build(store, cfg, "s", str(path), builder=Builder())
+    expected = engine.restore_after_compact(store, cfg, "s", str(path))
+    cfg.rehydrate_max_chars = len(expected)
+    append_turn(path, "unmapped reply")
+    engine.note_precompact(store, cfg, "s", str(path), "auto")
+    assert engine.restore_after_compact(store, cfg, "s", str(path)) == expected
+    assert "unmapped reply" in store.p(engine.RESTORE_FILE).read_text()

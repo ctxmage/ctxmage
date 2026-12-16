@@ -141,6 +141,8 @@ def write_hooks(path: Path, root: Path | None, remove: bool = False, dry_run: bo
             group = {"matcher": opts.pop("matcher")} if "matcher" in opts else {}
             group["hooks"] = [{"type": "command", "command": hook_command(ev, root), **opts}]
             hooks.setdefault(ev, []).append(group)
+        hooks["SessionStart"].append({"matcher": "startup|resume|clear", "hooks": [
+            {"type": "command", "command": hook_command("Recover", root), "async": True, "timeout": 120}]})
     if dry_run:
         report(describe(path, before, h), f"{path}: no change")
         return

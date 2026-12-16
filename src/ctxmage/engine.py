@@ -10,7 +10,7 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-from . import billing, transcript_codex
+from . import billing, recovery, transcript_codex
 from .builders import builder_for
 from .build_commit import historical_segments, previously_built, recover_rewrite, segment
 from .builders.heuristic import RULE_PREFIX
@@ -69,10 +69,12 @@ def ctxmage_cmd() -> str:
 
 def build(store: Store, cfg: Config, session_id: str, transcript_path: str,
           last_assistant_message: str | None = None, builder=None, *, record_session: bool = True,
-          lock_timeout: float | None = None) -> dict:
+          lock_timeout: float | None = None, recovering: bool = False) -> dict:
     """Fold every new turn of this session's transcript into the project map."""
     summary = {"session": session_id, "turns": 0, "added": 0, "updated": 0, "linked": 0,
                "fallbacks": 0, "usd": 0.0}
+    if recovering:
+        summary["recovering"] = True
     journal = store.session_file(session_id, "build.json")
     lock = store.session_file(session_id, "build.lock")
     requests = store.p(store.session_file(session_id, "pending"))
@@ -81,17 +83,26 @@ def build(store: Store, cfg: Config, session_id: str, transcript_path: str,
     while True:
         with store.lock(lock, timeout=lock_timeout) as acquired:
             if not acquired:
-                if queued:
+                if queued or recovering:
                     return {**summary, "skipped": "build_in_progress"} if not summary["turns"] else summary
                 # Hand off the hook-only answer at its own transcript boundary.
                 # Retry once without waiting in case the owner just released.
                 end = path.stat().st_size if path.exists() else 0
                 name = f"{end:020d}-{'answer' if last_assistant_message else 'flush'}.json"
                 store.write_json(store.session_file(session_id, "pending/" + name), last_assistant_message)
+                recovery.remember(store, session_id, path)
                 queued = True
                 last_assistant_message = None
                 lock_timeout = 0
                 continue
+            if recovering:
+                tracked = recovery.marker(store, session_id).exists()
+                if not tracked:
+                    return {**summary, "skipped": "already_recovered"}
+                if path.resolve() != path or not path.is_file() or not path.stat().st_size:
+                    raise FileNotFoundError("Recovery transcript unavailable")
+            else:
+                tracked = recovery.remember(store, session_id, path)
             batch = store.read_json(journal)
             cur = (store.read_json("cursors.json", {}) or {}).get(session_id, {})
             if batch and batch["start"] == cur.get("offset", 0) and batch["initial"] == cur.get("segments", 0):
@@ -119,6 +130,8 @@ def build(store: Store, cfg: Config, session_id: str, transcript_path: str,
             if path.exists() and path.stat().st_size > before and not any(requests.glob("*.json")):
                 _fold(store, cfg, session_id, transcript_path, None, builder,
                       record_session, summary, journal, None)
+            if tracked and not any(requests.glob("*.json")):
+                recovery.finish(store, session_id)
         # Check after unlocking to close the race with a skipping hook.
         if not any(requests.glob("*.json")):
             break
@@ -165,7 +178,7 @@ def _fold(store, cfg, session_id, transcript_path, last_assistant_message, build
             entries, offset = read_new(transcript_path, previous_offset, positions=positions, digest=digest)
             batch = None
     prev = store.read_json("last_session.json", {}) or {}
-    if record_session or not prev:
+    if record_session or (not prev and not summary.get("recovering")):
         store.write_json("last_session.json", {"session_id": session_id, "transcript_path": transcript_path,
                                                "agent": (prev.get("agent") or agent_of(transcript_path))
                                                if prev.get("session_id") == session_id
@@ -285,7 +298,8 @@ def resolve_focus(cmap: ContextMap, focus: str | None) -> str | None:
 
 
 def rehydration_text(store: Store, cfg: Config, *, focus: str | None = None, query: str = "",
-                     budget: int | None = None) -> tuple[str, dict]:
+                     budget: int | None = None, restore: str = RESTORE_FILE,
+                     recent: list[Turn] | None = None, preamble: str = "") -> tuple[str, dict]:
     cmap = store.load_map()
     fid = resolve_focus(cmap, focus or (store.read_json("focus.json", {}) or {}).get("id"))
     q = " ".join(x for x in [cmap.nodes[fid].topic if fid else "", focus or "", query] if x)
@@ -301,7 +315,7 @@ def rehydration_text(store: Store, cfg: Config, *, focus: str | None = None, que
             "detail that is missing or vague here (exact numbers, errors, wording, a reason), run "
             f"`{cx} recall \"<query>\"` in the shell before asking the user: it returns the matching map "
             f"nodes plus transcript excerpts from before the reset. `{cx} node <id>` shows one node's "
-            "evidence; a fuller restore is in .ctxmage/restore.md.\n")
+            f"evidence; a fuller restore is in .ctxmage/{restore}.\n")
     if fid:
         head += f"Current focus: {cmap.nodes[fid].topic}\n"
     body = sel.text
@@ -311,9 +325,22 @@ def rehydration_text(store: Store, cfg: Config, *, focus: str | None = None, que
         except ValueError:
             return p.replace(os.path.expanduser("~"), "~")
     tail = ("\n\nFiles in play: " + ", ".join(rel(n.topic) for n in files)) if files else ""
-    text = head + "\n" + body + tail
-    if len(text) > cfg.rehydrate_max_chars:  # SessionStart context is capped at 10k chars
-        text = text[: cfg.rehydrate_max_chars - 40].rsplit("\n", 1)[0] + "\n…[truncated to fit]"
+    limit = cfg.rehydrate_max_chars
+    marker = "…[truncated to fit]"
+    # Keep room for the map header and the highest-ranked line before
+    # allocating space to complete excerpts, newest first.
+    first = body.partition("\n")[0]
+    room = limit - len(preamble) - len(head) - 1 - len(first)
+    if first != body or tail:
+        room -= len(marker) + 1
+    excerpt = _pending_excerpt(recent, room) if recent else ""
+    text = preamble + excerpt + head + "\n" + body + tail
+    if len(text) > limit:
+        end = text.rfind("\n", 0, max(0, limit - len(marker)))
+        if end >= 0:
+            text = text[:end] + "\n" + marker
+        else:
+            text = marker if len(marker) <= limit else ""
     meta = {"focus": fid, "nodes": len(sel.node_ids), "node_ids": list(sel.node_ids)[:200],
             "map_nodes": len(cmap.nodes), "backend": backend.name,
             "chars": len(text), "est_tokens": int(len(text) / 3.6)}
@@ -375,14 +402,13 @@ def consume_pending(store: Store, cfg: Config, session_id: str, transcript_path:
     pending = _take_reset(store, session_id, agent or agent_of(transcript_path))
     if pending is None:
         return None
-    text, meta = rehydration_text(store, cfg, focus=pending.get("focus"), query=pending.get("query") or "",
+    restore = store.session_file(session_id, RESTORE_FILE)
+    text, meta = rehydration_text(store, cfg, restore=restore, focus=pending.get("focus"), query=pending.get("query") or "",
                                   budget=pending.get("budget"))
     # the hook can inject ~10k chars; the larger restore goes to a file the session can Read
     full, fmeta = rehydration_text(store, Config(**{**cfg.__dict__, "rehydrate_max_chars": 40_000}),
                                    focus=pending.get("focus"), query=pending.get("query") or "",
                                    budget=cfg.restore_file_budget)
-    restore = store.session_file(session_id, RESTORE_FILE)
-    text = text.replace(".ctxmage/restore.md", ".ctxmage/" + restore, 1)
     store._atomic_write(restore, full)
     store._atomic_write(RESTORE_FILE, full)  # latest restore for older clients
     meta["file_chars"] = fmeta["chars"]
@@ -430,28 +456,38 @@ def note_precompact(store: Store, cfg: Config, session_id: str, transcript_path:
     return ctx
 
 
-def _pending_excerpt(store, session_id, transcript_path, end):
-    """Bounded local context for a restore that overtakes an active build."""
+def _pending_turns(store, session_id, transcript_path, end):
+    """Only count complete transcript lines available at PreCompact."""
     cursor = store.read_json("cursors.json", {}).get(session_id, {})
-    if not transcript_path or cursor.get("offset", 0) >= end:
-        return ""
+    offset = cursor.get("offset", 0)
+    if not transcript_path or offset >= end:
+        return []
     start = cursor.get("open_start")
-    if start is None:
-        start = cursor.get("offset", 0)
-    entries, _ = read_new(transcript_path, start, stop=end)
+    entries, complete = read_new(transcript_path, offset if start is None else start, stop=end)
+    if complete <= offset:
+        return []
     turns, last = extract_turns(entries)
     if last:
         turns.append(last)
-    if not turns:
-        return ""
-    lines = ["Recent conversation still being mapped (historical excerpts):"]
-    for turn in turns[-3:]:
-        lines.append("User: " + turn.user[:200])
+    return turns[-3:]
+
+
+def _pending_excerpt(turns, room):
+    heading = "Recent conversation still being mapped (historical excerpts):\n"
+    room -= len(heading) + 1
+    blocks = []
+    for turn in reversed(turns):
+        lines = ["User: " + turn.user[:200]]
         if turn.assistant:
             lines.append("Assistant: " + turn.assistant[-1][-350:])
         if turn.files:
             lines.append("Files: " + ", ".join(turn.files[-3:])[:150])
-    return "\n".join(lines) + "\n\n"
+        block = "\n".join(lines) + "\n"
+        if len(block) > room:
+            break
+        blocks.append(block)
+        room -= len(block)
+    return heading + "".join(reversed(blocks)) + "\n" if blocks else ""
 
 
 def restore_after_compact(store: Store, cfg: Config, session_id: str, transcript_path: str | None,
@@ -465,19 +501,15 @@ def restore_after_compact(store: Store, cfg: Config, session_id: str, transcript
     store.p(path).unlink(missing_ok=True)
     pending = _take_reset(store, session_id, agent or agent_of(transcript_path), compact=True)
     entries = read_new(transcript_path, 0)[0] if transcript_path and Path(transcript_path).exists() else []
-    excerpt = _pending_excerpt(store, session_id, transcript_path, note.get("end", 0))
+    recent = _pending_turns(store, session_id, transcript_path, note.get("end", 0))
     focus = (pending or {}).get("focus")
     query = (pending or {}).get("query") or last_real_prompt(entries)
-    text, meta = rehydration_text(store, cfg, focus=focus, query=query, budget=(pending or {}).get("budget"))
-    full, fmeta = rehydration_text(store, Config(**{**cfg.__dict__, "rehydrate_max_chars": 40_000}),
-                                   focus=focus, query=query, budget=cfg.restore_file_budget)
     restore = store.session_file(session_id, RESTORE_FILE)
-    text = text.replace(".ctxmage/restore.md", ".ctxmage/" + restore, 1)
-    if excerpt:
-        text = (excerpt + text)[:cfg.rehydrate_max_chars]
-        full = (excerpt + full)[:40_000]
-        meta.update(chars=len(text), est_tokens=int(len(text) / 3.6))
-        fmeta["chars"] = len(full)
+    preamble = MINIMAL_PREAMBLE.format(cx=ctxmage_cmd()) if cfg.compact_summary == "minimal" else ""
+    text, meta = rehydration_text(store, cfg, focus=focus, query=query, budget=(pending or {}).get("budget"),
+                                  recent=recent, restore=restore, preamble=preamble)
+    full, fmeta = rehydration_text(store, replace(cfg, rehydrate_max_chars=40_000),
+                                   focus=focus, query=query, budget=cfg.restore_file_budget, recent=recent)
     store._atomic_write(restore, full)
     store._atomic_write(RESTORE_FILE, full)  # latest restore for older clients
     meta["file_chars"] = fmeta["chars"]
@@ -487,8 +519,6 @@ def restore_after_compact(store: Store, cfg: Config, session_id: str, transcript
                                         "entry_index": len(entries), "trigger": note.get("trigger"),
                                         "ctx_before": note.get("ctx_before", 0),
                                         "compact_summary": cfg.compact_summary, **meta})
-    if cfg.compact_summary == "minimal":
-        text = MINIMAL_PREAMBLE.format(cx=ctxmage_cmd()) + text
     return text
 
 
