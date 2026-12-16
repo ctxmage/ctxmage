@@ -33,7 +33,18 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("CTXMAGE_TELEMETRY_URL", "https://example.invalid/ingest")
     sent = []
     monkeypatch.setattr(T, "post", lambda url, body, timeout=2.0: sent.append((url, body)) or True)
+    # The hook starts the send as a detached process; tests run that process's work inline, with
+    # the hook's clock.
+    monkeypatch.setattr(T, "_spawn", lambda project: T.send_due(str(project), now=_clock[0]))
+    real_tick = T.tick
+    def tick(store, cfg, sid, transcript, now=None):
+        _clock[0] = now or time.time()
+        return real_tick(store, cfg, sid, transcript, now=_clock[0])
+    monkeypatch.setattr(T, "tick", tick)
     return tmp_path, sent
+
+
+_clock = [0.0]
 
 
 def _restored_project(tmp_path):
@@ -123,17 +134,25 @@ def test_report_matches_schema_and_carries_nothing_from_the_work(env, level):
     with T._locked():
         st = T.load_state(); st["level"] = level; T.save_state(st)
     day1 = time.time()
-    T.tick(store, Config(), "NEW-session", transcript, now=day1)            # activity for day 1
+    T.tick(store, Config(), "NEW-session", transcript, now=day1)              # day 1 so far, restore measuring
     T.tick(store, Config(), "NEW-session", transcript, now=day1 + 2 * 86400)  # restore finished, day 1 over
-    assert len(sent) == 1
-    body = sent[0][1]
+    assert len(sent) == 2
+    first, body = sent[0][1], sent[1][1]
+    _validate(first)
     _validate(body)
-    kinds = sorted(e["type"] for e in body["events"])
-    assert kinds == (["checkin", "project", "restore"] if level == "detailed" else ["checkin", "restore"])
+    early = next(e for e in first["events"] if e["type"] == "restore")
+    assert early["final"] is False and any(e["type"] == "checkin" for e in first["events"])
+    # day 1, now finished, and the current day so far (the server replaces a day on resend)
+    kinds = sorted((e["type"], e["day"]) for e in body["events"] if e["type"] != "restore")
+    days = [time.strftime("%Y-%m-%d", time.gmtime(t)) for t in (day1, day1 + 2 * 86400)]
+    per_day = ["checkin", "project"] if level == "detailed" else ["checkin"]
+    assert kinds == sorted((k, d) for k in per_day for d in days)
+    assert sum(e["type"] == "restore" for e in body["events"]) == 1
     restore = next(e for e in body["events"] if e["type"] == "restore")
+    assert restore["final"] is True and restore["id"] == early["id"]      # the same restore, updated
     assert restore["mode"] == "clear" and restore["calls_after"] == 12 and restore["recalls_after"] == 1
     assert restore["usd_without"] > restore["usd_with"] > 0
-    text = json.dumps(body)
+    text = json.dumps([first, body])
     for private in (SECRET, "NEW-session", "OLD", str(tmp_path), "card numbers"):
         assert private not in text
     if level == "detailed":
@@ -184,21 +203,55 @@ def test_take_notice_once(env):
     assert T.load_state()["notice_shown"]
 
 
-def test_once_a_day_and_a_failed_send_is_dropped(env, monkeypatch):
+def test_hourly_only_changes_and_a_failed_send_is_kept(env, monkeypatch):
     tmp_path, sent = env
     store, transcript = _restored_project(tmp_path)
     T.mark_notice_shown()
+    now = time.time()
+    assert T.tick(store, Config(), "NEW-session", transcript, now=now) == "started a send"
+    assert len(sent) == 1
+    assert T.tick(store, Config(), "NEW-session", transcript, now=now + 600) == "queued"   # within the hour
+    assert len(sent) == 1
+    T.tick(store, Config(), "NEW-session", transcript, now=now + 3700)    # an hour on, nothing changed
+    assert len(sent) == 1
     calls = []
     monkeypatch.setattr(T, "post", lambda url, body, timeout=2.0: calls.append(body) and False)
-    now = time.time()
-    T.tick(store, Config(), "NEW-session", transcript, now=now)
-    assert T.tick(store, Config(), "NEW-session", transcript, now=now + 2 * 86400) == "send failed (dropped)"
-    assert T.tick(store, Config(), "NEW-session", transcript, now=now + 2 * 86400 + 60) == "queued"   # same day
+    T.tick(store, Config(), "NEW-session", transcript, now=now + 2 * 86400)   # day over, restore final: fails
     assert len(calls) == 1
-    monkeypatch.setattr(T, "post", lambda url, body, timeout=2.0: calls.append(body) or True)
+    monkeypatch.setattr(T, "post", lambda url, body, timeout=2.0: sent.append((url, body)) or True)
+    T.tick(store, Config(), "NEW-session", transcript, now=now + 2 * 86400 + 3700)
+    kinds = [e["type"] for e in sent[-1][1]["events"]]
+    assert "restore" in kinds and "checkin" in kinds                       # the failed report went again
+    n = len(sent)
     T.tick(store, Config(), "NEW-session", transcript, now=now + 3 * 86400)
-    later = [e["type"] for e in calls[-1]["events"]] if len(calls) > 1 else []
-    assert "restore" not in later                       # the dropped restore is not resent
+    assert all(e["type"] != "restore" for _, b in sent[n:] for e in b["events"])   # final: never again
+
+
+def test_the_hook_never_waits_for_a_send(env, monkeypatch):
+    """The Stop hook starts the send detached and returns; a send holding the lock delays nothing."""
+    tmp_path, sent = env
+    store, transcript = _restored_project(tmp_path)
+    T.mark_notice_shown()
+    started = []
+    monkeypatch.setattr(T, "_spawn", lambda project: started.append(project))
+    with T._locked():                       # as if a background send were running
+        t0 = time.monotonic()
+        assert T.tick(store, Config(), "NEW-session", transcript) == "started a send"
+        assert time.monotonic() - t0 < 0.5
+        assert T.send_due(str(store.project)) == "another send is running"
+    assert started and not sent
+
+
+def test_spawn_starts_a_detached_process(monkeypatch):
+    seen = {}
+    class P:
+        def __init__(self, cmd, **kw):
+            seen.update(cmd=cmd, **kw)
+    monkeypatch.setattr(T.subprocess, "Popen", P)
+    T._spawn("/some/project")
+    assert seen["cmd"][1:] == ["-m", "ctxmage.telemetry_send", "/some/project"]
+    assert seen["stdout"] is T.subprocess.DEVNULL and seen["stderr"] is T.subprocess.DEVNULL
+    assert seen.get("start_new_session") or seen.get("creationflags")
 
 
 def test_endpoint_default_and_override(monkeypatch):
@@ -299,3 +352,31 @@ def test_send_now_honours_the_off_switch(env, tmp_path, monkeypatch):
     store, _ = _restored_project(tmp_path)
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     assert "off" in T.send_now(store, Config()) and not sent
+
+
+def test_daily_send_reports_restores_from_a_project_never_revisited(env, tmp_path):
+    """A finished restore is sent by the daily report from another project: the user doesn't
+    have to come back to the project it happened in."""
+    _, sent = env
+    store, transcript = _restored_project(tmp_path)
+    T.mark_notice_shown()
+    now = time.time()
+    T.tick(store, Config(), "NEW-session", transcript, now=now)            # last turn in the project
+    sent.clear()
+    other = Store(tmp_path / "elsewhere")
+    T.tick(other, Config(), "OTHER", "", now=now + 2 * 86400)
+    restores = [e for e in sent[0][1]["events"] if e["type"] == "restore"]
+    assert len(restores) == 1 and restores[0]["calls_after"] == 12 and restores[0]["final"]
+    T.tick(other, Config(), "OTHER", "", now=now + 3 * 86400)              # never sent twice
+    assert all(e["type"] != "restore" for body in sent[1:] for e in body[1]["events"])
+
+
+def test_show_previews_restores_from_other_projects(env, tmp_path):
+    _, sent = env
+    store, transcript = _restored_project(tmp_path)
+    now = time.time()
+    T.tick(store, Config(), "NEW-session", transcript, now=now)
+    for _ in range(2):                                                     # previewing queues nothing
+        body = T.preview(Store(tmp_path / "elsewhere"), Config(), now=now + 2 * 86400)
+        assert sum(e["type"] == "restore" for e in body["events"]) == 1
+    assert not sent
