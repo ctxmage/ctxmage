@@ -36,15 +36,22 @@ def test_codex_usage_splits_cached_tokens():
     assert last_context_tokens(entries) == 32000
 
 
-def test_codex_stats_prices_cached_and_uncached_usage(tmp_path):
+@pytest.mark.parametrize("model,base,cached,output", [
+    ("gpt-6.2-sol", 2, 0.10, 10),
+    ("gpt-6.3-astra", 8, 0.40, 40),
+    ("gpt-5.6-sol", 5, 0.50, 30),
+])
+def test_codex_stats_prices_cached_and_uncached_usage(tmp_path, model, base, cached, output):
     from pytest import approx
 
     from ctxmage.config import Config
     from ctxmage.engine import session_stats
     from ctxmage.store import Store
 
-    stats = session_stats(Store(tmp_path), Config(), "codex", str(FIX))
-    assert stats["usd"] == approx((12_000 * 2 + 50_000 * 0.10 + 90 * 10) / 1_000_000)
+    path = tmp_path / "rollout-test.jsonl"
+    path.write_text(FIX.read_text().replace("gpt-6.2-sol", model))
+    stats = session_stats(Store(tmp_path), Config(), "codex", str(path))
+    assert stats["usd"] == approx((12_000 * base + 50_000 * cached + 90 * output) / 1_000_000)
 
 
 @pytest.mark.parametrize("restore_event", ["SessionStart", "UserPromptSubmit"])

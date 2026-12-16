@@ -4,7 +4,7 @@
 writes the ctxmage skill to ~/.agents/skills/ctxmage/, and optionally sets a growth limit
 on supported Codex versions in ~/.codex/config.toml unless the user already set one. It is safe to
 re-run, and `--remove` takes all of it out again. Codex runs new or changed hooks only after
-you trust them (/hooks in the CLI, Review hooks in the app).
+you trust them.
 
 The hook commands point at whichever copy of ctxmage runs this:
 - a clone or a Claude Code plugin install (it has bin/): its launchers. A Claude marketplace
@@ -41,6 +41,11 @@ EVENTS = {
 }
 OURS = ("ctxmage-hook", "ctxmage.hooks", "ctxmage.py hook", 'ctxmage.py" hook', "ctxmage.py' 'hook'")
 WINDOWS = os.name == "nt"
+
+
+HOOK_REVIEW = ("In the VS Code Codex panel, click the Settings gear, select Hooks, "
+               "then click Trust on each ctxmage hook.\n"
+               "In the desktop app, open Settings > Hooks. In the Codex CLI, type /hooks.")
 
 
 def _source_root() -> Path | None:
@@ -334,5 +339,5 @@ def setup(remove: bool = False, dry_run: bool = False) -> int:
     if root is not None and _in_versioned_cache(root):
         print("ctxmage: note: that path is a versioned plugin folder and changes when the plugin "
               "updates; run `ctxmage setup --agent codex` again after each update.")
-    print("Now trust the hooks once: run codex and type /hooks (or Review hooks in the app).")
+    print("Review and trust the ctxmage hooks.\n" + HOOK_REVIEW)
     return 0

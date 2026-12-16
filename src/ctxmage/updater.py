@@ -227,5 +227,6 @@ def _run(steps, version, workdir: Path, current: str) -> int:
     if "Claude Code plugin" in names:
         print("Claude Code: type /reload-plugins (or start a new session) to use the new version.")
     if "Codex hooks and skill" in names:
-        print("Codex: if it asks, approve the changed ctxmage hooks with /hooks (in the app: Review hooks).")
+        from .codex_setup import HOOK_REVIEW
+        print("If Codex asks, review and trust the changed ctxmage hooks.\n" + HOOK_REVIEW)
     return 0

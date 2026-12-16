@@ -304,7 +304,7 @@
         "model_usage": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 27,
+          "maxItems": 37,
           "description": "Observed calls by public model or family. Input tokens and call costs with and without the map exclude shared restore overhead.",
           "items": {
             "type": "object",
@@ -321,9 +321,19 @@
             "properties": {
               "model": {
                 "enum": [
+                  "claude-fable-5-2",
+                  "claude-fable-5-1",
+                  "claude-fable-5",
                   "claude-opus-5-5",
+                  "claude-opus-5",
+                  "claude-opus-4-8",
+                  "claude-opus-4-7",
+                  "claude-opus-4-6",
                   "claude-sonnet-5-5",
+                  "claude-sonnet-5",
+                  "claude-sonnet-4-6",
                   "claude-haiku-5-5",
+                  "gpt-6.3-astra",
                   "gpt-6.2-astra",
                   "gpt-6.2-sol",
                   "gpt-6.1-sol",
