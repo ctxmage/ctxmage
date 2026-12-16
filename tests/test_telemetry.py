@@ -299,3 +299,31 @@ def test_send_now_honours_the_off_switch(env, tmp_path, monkeypatch):
     store, _ = _restored_project(tmp_path)
     monkeypatch.setenv("DO_NOT_TRACK", "1")
     assert "off" in T.send_now(store, Config()) and not sent
+
+
+def test_daily_send_reports_restores_from_a_project_never_revisited(env, tmp_path):
+    """A finished restore is sent by the daily report from another project: the user doesn't
+    have to come back to the project it happened in."""
+    _, sent = env
+    store, transcript = _restored_project(tmp_path)
+    T.mark_notice_shown()
+    now = time.time()
+    T.tick(store, Config(), "NEW-session", transcript, now=now)            # last turn in the project
+    sent.clear()
+    other = Store(tmp_path / "elsewhere")
+    assert T.tick(other, Config(), "OTHER", "", now=now + 2 * 86400) == "sent"
+    restores = [e for e in sent[0][1]["events"] if e["type"] == "restore"]
+    assert len(restores) == 1 and restores[0]["calls_after"] == 12
+    T.tick(other, Config(), "OTHER", "", now=now + 3 * 86400)              # never sent twice
+    assert all(e["type"] != "restore" for body in sent[1:] for e in body[1]["events"])
+
+
+def test_show_previews_restores_from_other_projects(env, tmp_path):
+    _, sent = env
+    store, transcript = _restored_project(tmp_path)
+    now = time.time()
+    T.tick(store, Config(), "NEW-session", transcript, now=now)
+    for _ in range(2):                                                     # previewing queues nothing
+        body = T.preview(Store(tmp_path / "elsewhere"), Config(), now=now + 2 * 86400)
+        assert sum(e["type"] == "restore" for e in body["events"]) == 1
+    assert not sent

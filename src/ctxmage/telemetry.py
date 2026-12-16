@@ -464,6 +464,27 @@ def post(url: str, body: dict, timeout: float = TIMEOUT_S) -> bool:
         return False
 
 
+def collect_restores(store, cfg, state: dict, now: float | None = None, commit: bool = True) -> list[dict]:
+    """Finished restores not queued yet, from this project and every project used in the last
+    30 days (the activity log), wherever the collecting turn runs."""
+    from .engine import open_store
+    projects = {str(store.project): (store, cfg)}
+    for day in _read("telemetry-activity.json", {}).values():
+        for p in day.get("projects", []):
+            if p not in projects and Path(p).is_dir():
+                try:
+                    projects[p] = open_store(p)
+                except Exception:
+                    continue
+    events = []
+    for st, c in projects.values():
+        try:
+            events += restore_events(st, c, state, now, commit=commit)
+        except Exception:
+            continue    # one unreadable project must not hold back the others
+    return events
+
+
 def tick(store, cfg, session_id: str, transcript_path: str, now: float | None = None) -> str:
     """Called by the Stop hook. Returns what happened, for hook.log."""
     from . import engine
@@ -473,16 +494,12 @@ def tick(store, cfg, session_id: str, transcript_path: str, now: float | None = 
         if off_reason(state):
             return "off"
         record_activity(store, session_id, engine.agent_of(transcript_path), now)
-        pstate = store.read_json(PROJECT_STATE, {}) or {}
         queue = _read("telemetry-queue.json", [])
-        if pstate.get("collected") != day_of(now):
-            queue += restore_events(store, cfg, state, now)
-            pstate = store.read_json(PROJECT_STATE, {}) or {}
-            pstate["collected"] = day_of(now)
-            store.write_json(PROJECT_STATE, pstate)
-            queue = queue[-MAX_EVENTS:]
         result = "queued"
         if endpoint() and state.get("last_send") != day_of(now) and may_send(state, now):
+            # Restores from every recent project, so a project the user never returns to is
+            # still reported.
+            queue = (queue + collect_restores(store, cfg, state, now))[-MAX_EVENTS:]
             ok, n, days = _send(state, cfg, queue, now)
             if n:
                 result = "sent" if ok else "send failed (dropped)"
@@ -513,7 +530,6 @@ def send_now(store, cfg, now: float | None = None) -> str:
     used in the last 30 days, then send them with the finished days right away, whatever the
     daily schedule says. Asking for it counts as having seen the notice. A failed send keeps the
     queue for the next try (the automatic daily send drops it instead)."""
-    from .engine import open_store
     now = now or time.time()
     with _locked():
         state = load_state()
@@ -524,20 +540,7 @@ def send_now(store, cfg, now: float | None = None) -> str:
             return "no endpoint is set, so nothing was sent"
         state["notice_shown"] = state.get("notice_shown") or now
         queue = _read("telemetry-queue.json", [])
-        projects = {str(store.project): (store, cfg)}
-        for day in _read("telemetry-activity.json", {}).values():
-            for p in day.get("projects", []):
-                if p not in projects and Path(p).is_dir():
-                    try:
-                        projects[p] = open_store(p)
-                    except Exception:
-                        continue
-        for st, c in projects.values():
-            try:
-                queue += restore_events(st, c, state, now)
-            except Exception:
-                continue
-        queue = queue[-MAX_EVENTS:]
+        queue = (queue + collect_restores(store, cfg, state, now))[-MAX_EVENTS:]
         ok, n, days = _send(state, cfg, queue, now)
         if not n:
             msg = "nothing to send yet: reports hold finished days and finished restores"
@@ -558,7 +561,7 @@ def preview(store, cfg, now: float | None = None) -> dict | None:
     now = now or time.time()
     state = load_state()
     queued = _read("telemetry-queue.json", [])
-    pending = restore_events(store, cfg, state, now, commit=False)
+    pending = collect_restores(store, cfg, state, now, commit=False)
     daily, _ = daily_events(state, cfg, now)
     return report(state, daily + queued + pending)
 
