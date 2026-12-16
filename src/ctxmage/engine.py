@@ -9,13 +9,14 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import billing, transcript_codex
-from .builders import builder_for, update_map
+from .builders import builder_for
+from .build_commit import segment
 from .builders.heuristic import RULE_PREFIX
 from .config import Config, load_config
 from .pricing import PRICING
 from .backends import backend_for
 from .store import ROOT_ID, ContextMap, Store
-from .transcript import EVIDENCE_RESULT, Turn, api_calls, extract_turns, last_context_tokens, read_new, stream_entries, user_text
+from .transcript import Turn, api_calls, extract_turns, last_context_tokens, read_new, stream_entries, user_text
 
 PENDING = "pending_rehydrate.json"
 SEGMENTS = "segments.jsonl"
@@ -69,109 +70,112 @@ def build(store: Store, cfg: Config, session_id: str, transcript_path: str,
     """Fold every new turn of this session's transcript into the project map."""
     summary = {"session": session_id, "turns": 0, "added": 0, "updated": 0, "linked": 0,
                "fallbacks": 0, "usd": 0.0}
+    journal = store.session_file(session_id, "build.json")
+    with store.lock(store.session_file(session_id, "build.lock")):
+        batch = store.read_json(journal)
+        cur = (store.read_json("cursors.json", {}) or {}).get(session_id, {})
+        if batch and batch["start"] == cur.get("offset", 0) and batch["initial"] == cur.get("segments", 0):
+            _fold(store, cfg, session_id, transcript_path, batch["last"], builder,
+                  record_session, summary, journal, batch)
+        _fold(store, cfg, session_id, transcript_path, last_assistant_message, builder,
+              record_session, summary, journal, None)
+    return summary
+
+
+def _fold(store, cfg, session_id, transcript_path, last_assistant_message, builder,
+          record_session, summary, journal, batch):
+    cur = (store.read_json("cursors.json", {}) or {}).get(session_id, {})
+    previous_offset = cur.get("offset", 0)
+    positions: list[int] = []
+    entries, offset = read_new(transcript_path, previous_offset, positions=positions,
+                               stop=batch["end"] if batch else None)
+    if batch and offset != batch["end"]:
+        raise RuntimeError("Transcript changed during an interrupted build")
+    prev = store.read_json("last_session.json", {}) or {}
+    if record_session or not prev:
+        store.write_json("last_session.json", {"session_id": session_id, "transcript_path": transcript_path,
+                                               "agent": (prev.get("agent") or agent_of(transcript_path))
+                                               if prev.get("session_id") == session_id
+                                               else agent_of(transcript_path), "at": time.time()})
+    if offset == previous_offset and not entries and not last_assistant_message:
+        return summary
+    nseg = int(cur.get("segments", 0))
+    cursor = {"offset": offset, "segments": nseg, "open_start": None}
+    # Replay the open turn so tool outputs can still be matched to their calls.
+    # Only its newly arrived events go to the builder and evidence store.
+    start = cur.get("open_start")
+    prefix = []
+    if start is not None and previous_offset and (not positions or positions[0] >= previous_offset):
+        prefix, _ = read_new(transcript_path, start, stop=previous_offset)
+    codex = transcript_codex.is_codex(prefix or entries)
+
+    def prompt(entry):
+        if codex:
+            if entry.get("type") == "response_item":
+                return transcript_codex.user_prompt(entry.get("payload") or {})
+            return None
+        return user_text(entry)
+
+    if prefix and prompt(prefix[0]):
+        cursor["open_start"] = start
+        cursor["fallback"] = cur.get("fallback")
+    for entry, position in zip(entries, positions):
+        if prompt(entry):
+            cursor["open_start"] = position
+            cursor.pop("fallback", None)
+
+    _, prior = extract_turns(prefix) if prefix else ([], None)
+    turns, open_turn = extract_turns(prefix + entries)
+    if open_turn is not None:
+        if not open_turn.assistant and last_assistant_message and not cursor.get("fallback"):
+            open_turn.assistant.append(last_assistant_message)
+            open_turn.events.append(("text", last_assistant_message, None))
+            cursor["fallback"] = last_assistant_message
+        turns.append(open_turn)
+    if prior is not None and turns and cur.get("open_built", True):
+        first = turns.pop(0)
+        fallback = cur.get("fallback")
+        events = first.events[len(prior.events):]
+        if fallback:
+            events = [event for event in events if event != ("text", fallback, None)]
+        errors = first.errors - prior.errors
+        if events or errors:
+            turns.insert(0, replace(
+                first, events=events, errors=errors, continuation=True,
+                assistant=[text for kind, text, _ in events if kind == "text"],
+                tools=first.tools[len(prior.tools):],
+                answers=first.answers[len(prior.answers):],
+                files=[path for path in first.files if path not in prior.files],
+            ))
+    if open_turn is not None:
+        same_turn = prior is not None and cursor["open_start"] == start
+        if not open_turn.events and not open_turn.errors and turns and turns[-1] is open_turn:
+            turns.pop()  # wait for a response before paying to build a prompt-only turn
+        cursor["open_built"] = bool(open_turn.events or open_turn.errors
+                                    or (same_turn and cur.get("open_built", True)))
+    if turns and builder is None:
+        builder, note = builder_for(cfg)
+        if note:
+            summary["note"] = note
+    if turns and batch is None:
+        batch = {"initial": nseg, "start": previous_offset, "end": offset, "last": last_assistant_message, "done": 0}
+    for index, t in enumerate(seg for turn in turns for seg in turn.parts()):
+        nseg += 1
+        if index < batch["done"]:
+            continue
+        accepted, cost = segment(store, session_id, t, nseg, builder, batch, journal)
+        summary["turns"] += 1
+        summary["added"] += len(accepted["add"])
+        summary["updated"] += len(accepted["update"])
+        summary["linked"] += len(accepted["link"])
+        summary["fallbacks"] += 1 if accepted.get("fallback") else 0
+        summary["usd"] += cost
+    cursor["segments"] = nseg
     with store.lock():
         cursors = store.read_json("cursors.json", {}) or {}
-        cur = cursors.get(session_id, {})
-        previous_offset = cur.get("offset", 0)
-        positions: list[int] = []
-        entries, offset = read_new(transcript_path, previous_offset, positions=positions)
-        prev = store.read_json("last_session.json", {}) or {}
-        if record_session or not prev:
-            store.write_json("last_session.json", {"session_id": session_id, "transcript_path": transcript_path,
-                                                   "agent": (prev.get("agent") or agent_of(transcript_path))
-                                                   if prev.get("session_id") == session_id
-                                                   else agent_of(transcript_path), "at": time.time()})
-        if offset == previous_offset and not entries and not last_assistant_message:
-            return summary
-        nseg = int(cur.get("segments", 0))
-        cursor = {"offset": offset, "segments": nseg, "open_start": None}
-        # Replay the open turn so tool outputs can still be matched to their calls.
-        # Only its newly arrived events go to the builder and evidence store.
-        start = cur.get("open_start")
-        prefix = []
-        if start is not None and previous_offset and (not positions or positions[0] >= previous_offset):
-            prefix, _ = read_new(transcript_path, start, stop=previous_offset)
-        codex = transcript_codex.is_codex(prefix or entries)
-
-        def prompt(entry):
-            if codex:
-                if entry.get("type") == "response_item":
-                    return transcript_codex.user_prompt(entry.get("payload") or {})
-                return None
-            return user_text(entry)
-
-        if prefix and prompt(prefix[0]):
-            cursor["open_start"] = start
-            cursor["fallback"] = cur.get("fallback")
-        for entry, position in zip(entries, positions):
-            if prompt(entry):
-                cursor["open_start"] = position
-                cursor.pop("fallback", None)
-
-        _, prior = extract_turns(prefix) if prefix else ([], None)
-        turns, open_turn = extract_turns(prefix + entries)
-        if open_turn is not None:
-            if not open_turn.assistant and last_assistant_message and not cursor.get("fallback"):
-                open_turn.assistant.append(last_assistant_message)
-                open_turn.events.append(("text", last_assistant_message, None))
-                cursor["fallback"] = last_assistant_message
-            turns.append(open_turn)
-        if prior is not None and turns and cur.get("open_built", True):
-            first = turns.pop(0)
-            fallback = cur.get("fallback")
-            events = first.events[len(prior.events):]
-            if fallback:
-                events = [event for event in events if event != ("text", fallback, None)]
-            errors = first.errors - prior.errors
-            if events or errors:
-                turns.insert(0, replace(
-                    first, events=events, errors=errors, continuation=True,
-                    assistant=[text for kind, text, _ in events if kind == "text"],
-                    tools=first.tools[len(prior.tools):],
-                    answers=first.answers[len(prior.answers):],
-                    files=[path for path in first.files if path not in prior.files],
-                ))
-        if open_turn is not None:
-            same_turn = prior is not None and cursor["open_start"] == start
-            if not open_turn.events and not open_turn.errors and turns and turns[-1] is open_turn:
-                turns.pop()  # wait for a response before paying to build a prompt-only turn
-            cursor["open_built"] = bool(open_turn.events or open_turn.errors
-                                        or (same_turn and cur.get("open_built", True)))
-        if not turns:
-            cursors[session_id] = cursor
-            store.write_json("cursors.json", cursors)
-            return summary
-        if builder is None:
-            builder, note = builder_for(cfg)
-            if note:
-                summary["note"] = note
-        cmap = store.load_map()
-        for t in (seg for turn in turns for seg in turn.parts()):
-            # evidence store: the segment as the builder saw it, with larger excerpts, so a
-            # node can be traced back to the transcript text it came from (ctxmage recall/node)
-            nseg += 1
-            seg_id = f"{session_id[:8]}.{nseg}"
-            store.append_jsonl(SEGMENTS, {"id": seg_id, "session": session_id, "uuid": (t.uuids or [""])[0],
-                                          "at": time.time(),
-                                          "text": t.render(EVIDENCE_RESULT, EVIDENCE_RESULT, EVIDENCE_RESULT)})
-            accepted, usages = update_map(cmap, t, builder, session=session_id,
-                                          evidence=[f"seg:{seg_id}"] + t.uuids[:1])
-            summary["turns"] += 1
-            summary["added"] += len(accepted["add"])
-            summary["updated"] += len(accepted["update"])
-            summary["linked"] += len(accepted["link"])
-            summary["fallbacks"] += 1 if accepted.get("fallback") else 0
-            store.append_jsonl("ops.jsonl", {"at": time.time(), "session": session_id,
-                                             "evidence": t.uuids[:1], **accepted})
-            for u in usages:
-                summary["usd"] += u.usd or 0.0
-                store.append_jsonl("ledger.jsonl", {"at": time.time(), "session": session_id,
-                                                    "kind": "build", **u.to_dict()})
-        store.save_map(cmap)
-        cursor["segments"] = nseg
         cursors[session_id] = cursor
         store.write_json("cursors.json", cursors)
-    return summary
+    store.p(journal).unlink(missing_ok=True)
 
 
 # ---- rehydrate -------------------------------------------------------------
@@ -302,7 +306,10 @@ def consume_pending(store: Store, cfg: Config, session_id: str, transcript_path:
     full, fmeta = rehydration_text(store, Config(**{**cfg.__dict__, "rehydrate_max_chars": 40_000}),
                                    focus=pending.get("focus"), query=pending.get("query") or "",
                                    budget=cfg.restore_file_budget)
-    store.p(RESTORE_FILE).write_text(full, encoding="utf-8")
+    restore = store.session_file(session_id, RESTORE_FILE)
+    text = text.replace(".ctxmage/restore.md", ".ctxmage/" + restore, 1)
+    store._atomic_write(restore, full)
+    store._atomic_write(RESTORE_FILE, full)  # latest restore for older clients
     meta["file_chars"] = fmeta["chars"]
     store.append_jsonl("ledger.jsonl", {"at": time.time(), "kind": "rehydrate", "session": session_id,
                                         "transcript_path": transcript_path,
@@ -342,9 +349,8 @@ def note_precompact(store: Store, cfg: Config, session_id: str, transcript_path:
     """PreCompact: remember the context size the compaction is about to drop."""
     latest = latest_call(transcript_path)
     ctx = latest.context_tokens if latest else 0
-    notes = store.read_json(PRECOMPACT, {}) or {}
-    notes[session_id] = {"ctx_before": ctx, "at": time.time(), "trigger": trigger}
-    store.write_json(PRECOMPACT, notes)
+    store.write_json(store.session_file(session_id, PRECOMPACT),
+                     {"ctx_before": ctx, "at": time.time(), "trigger": trigger})
     return ctx
 
 
@@ -354,9 +360,9 @@ def restore_after_compact(store: Store, cfg: Config, session_id: str, transcript
     The visible conversation stays on screen; only Claude's context was replaced."""
     if not cfg.restore_on_compact:
         return None
-    notes = store.read_json(PRECOMPACT, {}) or {}
-    note = notes.pop(session_id, None) or {}
-    store.write_json(PRECOMPACT, notes)
+    path = store.session_file(session_id, PRECOMPACT)
+    note = store.read_json(path, {})
+    store.p(path).unlink(missing_ok=True)
     pending = _take_reset(store, session_id, agent or agent_of(transcript_path), compact=True)
     entries = read_new(transcript_path, 0)[0] if transcript_path and Path(transcript_path).exists() else []
     focus = (pending or {}).get("focus")
@@ -364,7 +370,10 @@ def restore_after_compact(store: Store, cfg: Config, session_id: str, transcript
     text, meta = rehydration_text(store, cfg, focus=focus, query=query, budget=(pending or {}).get("budget"))
     full, fmeta = rehydration_text(store, Config(**{**cfg.__dict__, "rehydrate_max_chars": 40_000}),
                                    focus=focus, query=query, budget=cfg.restore_file_budget)
-    store.p(RESTORE_FILE).write_text(full, encoding="utf-8")
+    restore = store.session_file(session_id, RESTORE_FILE)
+    text = text.replace(".ctxmage/restore.md", ".ctxmage/" + restore, 1)
+    store._atomic_write(restore, full)
+    store._atomic_write(RESTORE_FILE, full)  # latest restore for older clients
     meta["file_chars"] = fmeta["chars"]
     store.append_jsonl("ledger.jsonl", {"at": time.time(), "kind": "rehydrate", "mode": "compact",
                                         "session": session_id, "transcript_path": transcript_path,
@@ -425,14 +434,14 @@ def first_input(path: Path) -> tuple[int, bool]:
 
 def session_base(store: Store, session_id: str, transcript_path: str, *, fitting=False) -> int:
     """Cache the first input separately from the decision to use it for fitting."""
-    bases = store.read_json("first_inputs.json", {}) or {}
-    base = bases.get(session_id)
+    path = store.session_file(session_id, "first_input.json")
+    base = store.read_json(path)
     if not isinstance(base, list):
         tokens, reliable = first_input(Path(transcript_path))
         if not tokens:
             return 0
-        base = bases[session_id] = [tokens, reliable]
-        store.write_json("first_inputs.json", bases)
+        base = [tokens, reliable]
+        store.write_json(path, base)
     return base[0] if base[1] or not fitting else 0
 
 
@@ -460,12 +469,11 @@ def nudge(store: Store, cfg: Config, session_id: str, transcript_path: str) -> s
     convo = ctx - base  # only the conversation part can be swapped for the map
     if convo < cfg.nudge_threshold:
         return None
-    flags = store.read_json("nudged.json", {}) or {}
+    path = store.session_file(session_id, "nudged.json")
     level = convo // cfg.nudge_threshold
-    if flags.get(session_id, 0) >= level:
+    if store.read_json(path, 0) >= level:
         return None
-    flags[session_id] = level
-    store.write_json("nudged.json", flags)
+    store.write_json(path, level)
     n = len(store.load_map().nodes)
     if agent_of(transcript_path) == "codex":
         return (f"ctxmage: this thread is ~{convo // 1000}k tokens (plus ~{base // 1000}k fixed). The map "

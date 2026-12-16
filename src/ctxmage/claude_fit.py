@@ -122,23 +122,23 @@ def fit_window(fixed: int, session_id: str) -> tuple[int, int] | None:
 
 def note(store, session_id: str, fixed: int, raised: tuple[int, int] | None, blocked: bool) -> None:
     """Leave a message for this session's next prompt (`take_note`), at most once per session."""
-    n = store.read_json(NOTICE, {}) or {}
+    n = store.read_json(store.session_file(session_id, NOTICE), {}) or {}
     if session_id in n.get("told", []):
         return
     pending = n.get("pending") or {}
     n["pending"] = {"session": session_id, "fixed": fixed, "raised": raised or pending.get("raised"),
                     "blocked": blocked or pending.get("blocked", False)}
-    store.write_json(NOTICE, n)
+    store.write_json(store.session_file(session_id, NOTICE), n)
 
 
 def take_note(store, session_id: str) -> str | None:
-    s = store.read_json(NOTICE, {}) or {}
+    s = store.read_json(store.session_file(session_id, NOTICE), {}) or {}
     n = s.get("pending")
     if not n or n.get("session") != session_id:
         return None
     s["pending"] = None
     s["told"] = (s.get("told") or [])[-50:] + [session_id]
-    store.write_json(NOTICE, s)
+    store.write_json(store.session_file(session_id, NOTICE), s)
     k = lambda v: f"{round(v / 1000)}K"
     text = (f"ctxmage: this setup sends about {k(n['fixed'])} tokens with every request before the "
             "conversation starts (system prompt, tools, plugins, connectors, CLAUDE.md). Compaction can't "

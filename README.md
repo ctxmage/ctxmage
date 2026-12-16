@@ -106,6 +106,8 @@ Work as usual. There's nothing to run. Both Claude Code and Codex update the map
 
 After compaction, ctxmage restores relevant context from the map so you can keep working. Your agent can recall earlier details whenever it needs them.
 
+If the map stops updating, run `ctxmage doctor` in the project to check for unresolved hook failures.
+
 Setup keeps any auto-compact limit you've already set. Codex uses its own defaults unless you opt in to a conversation growth limit.
 
 ### Claude Code

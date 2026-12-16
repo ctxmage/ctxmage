@@ -15,8 +15,8 @@ def observe(store, inp, *, before=None):
     or delayed rollout data is inconclusive. Never compare two pre-cut totals.
     """
     sid = inp["session_id"]
-    sessions = store.read_json(STATE, {}) or {}
-    state = sessions.get(sid, {})
+    name = store.session_file(sid, STATE)
+    state = store.read_json(name, {})
     if state.get("told") or (before is None and "offset" not in state and state.get("streak", 0) < 2):
         return
     path = inp["transcript_path"]
@@ -35,8 +35,7 @@ def observe(store, inp, *, before=None):
                 break
         else:
             if before is None:
-                sessions[sid] = state
-                store.write_json(STATE, sessions)
+                store.write_json(name, state)
                 return
             state = {}
     if before is not None:
@@ -47,10 +46,8 @@ def observe(store, inp, *, before=None):
         else:
             state = {}
     elif state.get("streak", 0) >= 2:
-        sessions[sid] = {"told": True}
-        store.write_json(STATE, sessions)
+        store.write_json(name, {"told": True})
         return ("ctxmage: two automatic Codex compactions each freed less than "
                 f"{MIN_FREE:,} input tokens. Check your compaction settings and enabled tools. "
                 "For older installations, rerun ctxmage setup --agent codex and start a new thread.")
-    sessions[sid] = state
-    store.write_json(STATE, sessions)
+    store.write_json(name, state)

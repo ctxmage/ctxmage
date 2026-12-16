@@ -10,6 +10,7 @@ validates them, assigns real ids and appends the accepted ops to ops.jsonl.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import re
@@ -105,15 +106,17 @@ class ContextMap:
         }
         self.edges: list[MapEdge] = []
         self.order: list[str] = [ROOT_ID]
+        self.applied = {}
 
     # ---- persistence ---------------------------------------------------
     def to_dict(self) -> dict:
-        return {"version": 1, "nodes": [asdict(self.nodes[i]) for i in self.order],
+        return {"version": 1, "applied": self.applied, "nodes": [asdict(self.nodes[i]) for i in self.order],
                 "edges": [asdict(e) for e in self.edges]}
 
     @classmethod
     def from_dict(cls, d: dict) -> "ContextMap":
         m = cls.__new__(cls)
+        m.applied = d.get("applied", {})
         m.nodes, m.order = {}, []
         for nd in d.get("nodes", []):
             n = MapNode(**nd)
@@ -284,13 +287,18 @@ class Store:
     def p(self, name: str) -> Path:
         return self.dir / name
 
+    def session_file(self, sid: str, name: str) -> str:
+        # Session IDs originate outside ctxmage. Never use them as paths.
+        return f"sessions/{hashlib.sha256(sid.encode()).hexdigest()}/{name}"
+
     @contextlib.contextmanager
-    def lock(self):
+    def lock(self, name=".lock"):
         self.dir.mkdir(parents=True, exist_ok=True)
         gi = self.p(".gitignore")
         if not gi.exists():
             gi.write_text("*\n", encoding="utf-8")
-        with open(self.p(".lock"), "w", encoding="utf-8") as fh:
+        self.p(name).parent.mkdir(parents=True, exist_ok=True)
+        with open(self.p(name), "a+b") as fh:
             _lock_file(fh)
             try:
                 yield
@@ -333,6 +341,11 @@ class Store:
 
     def _atomic_write(self, name: str, text: str) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.p(name + ".tmp")
-        tmp.write_text(text, encoding="utf-8")
-        _replace(tmp, self.p(name))
+        target = self.p(name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_name(f"{target.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            _replace(tmp, target)
+        finally:
+            tmp.unlink(missing_ok=True)
