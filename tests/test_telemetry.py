@@ -142,8 +142,12 @@ def test_report_matches_schema_and_carries_nothing_from_the_work(env, level):
     _validate(body)
     early = next(e for e in first["events"] if e["type"] == "restore")
     assert early["final"] is False and any(e["type"] == "checkin" for e in first["events"])
-    kinds = sorted(e["type"] for e in body["events"])
-    assert kinds == (["checkin", "project", "restore"] if level == "detailed" else ["checkin", "restore"])
+    # day 1, now finished, and the current day so far (the server replaces a day on resend)
+    kinds = sorted((e["type"], e["day"]) for e in body["events"] if e["type"] != "restore")
+    days = [time.strftime("%Y-%m-%d", time.gmtime(t)) for t in (day1, day1 + 2 * 86400)]
+    per_day = ["checkin", "project"] if level == "detailed" else ["checkin"]
+    assert kinds == sorted((k, d) for k in per_day for d in days)
+    assert sum(e["type"] == "restore" for e in body["events"]) == 1
     restore = next(e for e in body["events"] if e["type"] == "restore")
     assert restore["final"] is True and restore["id"] == early["id"]      # the same restore, updated
     assert restore["mode"] == "clear" and restore["calls_after"] == 12 and restore["recalls_after"] == 1
