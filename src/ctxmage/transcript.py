@@ -31,6 +31,25 @@ INPUT_SKIP = {"Read", "Glob", "Grep", "LS", "NotebookRead", "TodoWrite", "ToolSe
               "mcp__ccd_turn__update_plan", "mcp__ccd_turn__wrap_up"}
 
 
+def stream_entries(path: str | Path, offset: int = 0):
+    """Yield complete JSONL records and their end offsets, one record at a time."""
+    try:
+        fh = open(path, "rb")
+    except FileNotFoundError:
+        return
+    with fh:
+        fh.seek(offset)
+        for line in fh:
+            if not line.endswith(b"\n"):
+                break
+            try:
+                entry = json.loads(line)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if isinstance(entry, dict):
+                yield entry, fh.tell()
+
+
 def read_new(path: str | Path, offset: int = 0, *, stop: int | None = None,
              positions: list[int] | None = None) -> tuple[list[dict], int]:
     """Parse complete lines after byte `offset`. Returns (entries, new_offset).

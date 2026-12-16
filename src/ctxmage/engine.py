@@ -15,7 +15,7 @@ from .config import Config, load_config
 from .pricing import PRICING
 from .backends import backend_for
 from .store import ROOT_ID, ContextMap, Store
-from .transcript import EVIDENCE_RESULT, Turn, api_calls, extract_turns, last_context_tokens, read_new, user_text
+from .transcript import EVIDENCE_RESULT, Turn, api_calls, extract_turns, last_context_tokens, read_new, stream_entries, user_text
 
 PENDING = "pending_rehydrate.json"
 SEGMENTS = "segments.jsonl"
@@ -340,7 +340,8 @@ MINIMAL_PREAMBLE = ("The compact summary above is deliberately a single sentence
 
 def note_precompact(store: Store, cfg: Config, session_id: str, transcript_path: str, trigger: str | None) -> int:
     """PreCompact: remember the context size the compaction is about to drop."""
-    ctx = last_context_tokens(tail_entries(transcript_path))
+    latest = latest_call(transcript_path)
+    ctx = latest.context_tokens if latest else 0
     notes = store.read_json(PRECOMPACT, {}) or {}
     notes[session_id] = {"ctx_before": ctx, "at": time.time(), "trigger": trigger}
     store.write_json(PRECOMPACT, notes)
@@ -387,29 +388,50 @@ def tail_entries(path: str, max_bytes: int = 400_000) -> list[dict]:
     return entries
 
 
-def session_base(store: Store, session_id: str, transcript_path: str, max_bytes: int = 2_000_000) -> int:
-    """Context of the session's first API call: the fixed base (system prompt, tools, MCP
-    schemas, memory) that every call carries and that a reset cannot remove. Cached."""
-    bases = store.read_json("bases.json", {}) or {}
-    if session_id in bases:
-        return bases[session_id]
-    p = Path(transcript_path)
-    if not p.exists():
-        return 0
-    with open(p, "rb") as fh:
-        data = fh.read(max_bytes)
-    entries = []
-    for line in data.splitlines():
-        try:
-            entries.append(json.loads(line))
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            continue
-    main = [c for c in api_calls(entries) if not c.sidechain]
-    if not main:
-        return 0
-    bases[session_id] = main[0].context_tokens
-    store.write_json("bases.json", bases)
-    return bases[session_id]
+def latest_call(path: str):
+    """At compaction, a single tool result may push usage outside the normal tail."""
+    for call in reversed(api_calls(tail_entries(path))):
+        if not call.sidechain and call.context_tokens:
+            return call
+    last = None
+    for entry, _ in stream_entries(path):
+        for call in api_calls([entry]):
+            if not call.sidechain and call.context_tokens:
+                last = call
+    return last
+
+
+def first_input(path: Path) -> tuple[int, bool]:
+    """First main input and whether it is usable for fitting a global window.
+
+    A paste, attachment or resumed summary can dominate the initial request.
+    Retain its usage for session accounting, but exclude it from fitting.
+    """
+    prompt_chars = 0
+    reliable = True
+    for entry, _ in stream_entries(path):
+        if entry.get("type") == "user" and not entry.get("isSidechain"):
+            content = (entry.get("message") or {}).get("content", "")
+            prompt_chars += len(content) if isinstance(content, str) else len(json.dumps(content))
+            if entry.get("isCompactSummary") or prompt_chars > 16_000:
+                reliable = False
+        for call in api_calls([entry]):
+            if not call.sidechain and call.context_tokens:
+                return call.context_tokens, reliable
+    return 0, False
+
+
+def session_base(store: Store, session_id: str, transcript_path: str, *, fitting=False) -> int:
+    """Cache the first input separately from the decision to use it for fitting."""
+    bases = store.read_json("first_inputs.json", {}) or {}
+    base = bases.get(session_id)
+    if not isinstance(base, list):
+        tokens, reliable = first_input(Path(transcript_path))
+        if not tokens:
+            return 0
+        base = bases[session_id] = [tokens, reliable]
+        store.write_json("first_inputs.json", bases)
+    return base[0] if base[1] or not fitting else 0
 
 
 def should_build(store: Store, cfg: Config, session_id: str, transcript_path: str) -> tuple[bool, int]:

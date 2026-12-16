@@ -1,7 +1,7 @@
 """Wire ctxmage into OpenAI Codex (CLI, IDE extension, desktop app) on macOS, Linux or Windows.
 
 `ctxmage setup --agent codex` adds user-level hooks to ~/.codex/hooks.json (CODEX_HOME moves it),
-writes the ctxmage skill to ~/.agents/skills/ctxmage/, and sets a conversation growth threshold
+writes the ctxmage skill to ~/.agents/skills/ctxmage/, and optionally sets a growth limit
 on supported Codex versions in ~/.codex/config.toml unless the user already set one. It is safe to
 re-run, and `--remove` takes all of it out again. Codex runs new or changed hooks only after
 you trust them (/hooks in the CLI, Review hooks in the app).
@@ -20,12 +20,13 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import sys
+import tempfile
 import tomllib
 from importlib import resources
 
 from .changes import describe, report
+from .settings_io import replace, settings_lock, snapshot, write_json
 from pathlib import Path
 
 EVENTS = {
@@ -121,7 +122,8 @@ def _is_ours(group: dict) -> bool:
 
 
 def write_hooks(path: Path, root: Path | None, remove: bool = False, dry_run: bool = False) -> None:
-    h = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    raw = snapshot(path)
+    h = json.loads(raw.decode("utf-8-sig")) if raw is not None else {}
     before = copy.deepcopy(h)
     if path.exists() and not dry_run:
         shutil.copy2(path, path.with_name(path.name + ".bak-ctxmage"))
@@ -142,7 +144,7 @@ def write_hooks(path: Path, root: Path | None, remove: bool = False, dry_run: bo
         report(describe(path, before, h), f"{path}: no change")
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(h, indent=2) + "\n", encoding="utf-8")
+    write_json(path, h, raw)
 
 
 COMPACT_KEY = "model_auto_compact_token_limit"
@@ -177,25 +179,40 @@ def supports_body_scope() -> bool:
 def read_toml_text(path: Path) -> tuple[str, str, bool]:
     """config.toml as text with "\n" line ends, plus its own line end and whether it had a UTF-8
     BOM (Windows editors add one; tomllib rejects it), so a write can give both back."""
-    raw = path.read_bytes().decode("utf-8") if path.exists() else ""
+    return _decode_toml(snapshot(path))
+
+
+def _decode_toml(content):
+    raw = (content or b"").decode("utf-8")
     bom = raw.startswith("\ufeff")
     raw = raw.removeprefix("\ufeff")
     nl = "\r\n" if "\r\n" in raw else "\n"
     return raw.replace("\r\n", "\n"), nl, bom
 
 
-def _write_toml_text(path: Path, text: str, nl: str, bom: bool) -> None:
-    # bytes, not write_text: Windows text mode would turn every line end into CRLF
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes((("\ufeff" if bom else "") + text.replace("\n", nl)).encode("utf-8"))
-
-
 def write_compact_limit(path: Path, remove: bool = False, dry_run: bool = False) -> str:
-    """Manage the limit and scope together. Never install a total-context limit."""
-    original, nl, bom = read_toml_text(path)
+    """Manage only marked top-level entries. Preserve all other TOML values."""
+    if dry_run:
+        return _compact_limit(path, remove, True)
+    with settings_lock():
+        return _compact_limit(path, remove, False)
+
+
+def _compact_limit(path, remove, dry_run):
+    raw = snapshot(path)
+    original, nl, bom = _decode_toml(raw)
     text = _OUR_COMPACT.sub("", original)
     try:
+        expected = tomllib.loads(original)
+        for match in _OUR_COMPACT.finditer(original):
+            key = match.group().split("=")[0].strip()
+            if key not in expected:
+                return "kept"
+            del expected[key]
         cfg = tomllib.loads(text)
+        # Marker-like lines in strings and nested tables are user content.
+        if cfg != expected:
+            return "kept"
     except tomllib.TOMLDecodeError:
         return "unreadable"
     # Removing only the scope would silently turn a user-edited growth
@@ -209,16 +226,17 @@ def write_compact_limit(path: Path, remove: bool = False, dry_run: bool = False)
     elif SCOPE_KEY in cfg or any(isinstance(p, dict) and (COMPACT_KEY in p or SCOPE_KEY in p)
                                  for p in overrides):
         status = "kept"
-    elif not supports_body_scope():
+    # The CLI cannot establish support in other clients sharing config.toml.
+    elif os.environ.get("CTXMAGE_CODEX_GROWTH_LIMIT") != "1" or not supports_body_scope():
         status = "native"
     else:
         from .config import install_compact_tokens
         limit = install_compact_tokens(codex=True)
         lines = (f"{COMPACT_KEY} = {limit}  {COMPACT_MARK} ({limit})\n"
                  f'{SCOPE_KEY} = "body_after_prefix"  {COMPACT_MARK}\n')
-        table = re.search(r"^[ \t]*\[", text, re.M)
-        i = table.start() if table else len(text)
-        text = text[:i] + ("\n" if i and text[i - 1] != "\n" else "") + lines + text[i:]
+        text = lines + text
+        if tomllib.loads(text) != {**cfg, COMPACT_KEY: limit, SCOPE_KEY: "body_after_prefix"}:
+            return "kept"
         status = "set"
     if original != text:
         if dry_run:
@@ -226,7 +244,7 @@ def write_compact_limit(path: Path, remove: bool = False, dry_run: bool = False)
             changes.extend(f"{path}: add {m.group().strip()}" for m in _OUR_COMPACT.finditer(text))
             report(changes, "")
         else:
-            _write_toml_text(path, text, nl, bom)
+            replace(path, (("\ufeff" if bom else "") + text.replace("\n", nl)).encode(), raw)
     return status
 
 
@@ -262,11 +280,12 @@ def setup(remove: bool = False, dry_run: bool = False) -> int:
         write_skill(Path.home() / ".agents" / "skills", remove, dry_run=True)
         status = write_compact_limit(codex_home / "config.toml", remove, dry_run=True)
         if status == "native":
-            print("  Keep Codex model defaults (growth threshold support unconfirmed).")
+            print("  Keep Codex model defaults.")
         if status == "kept":
             report([f"{codex_home / 'config.toml'}: keep your compaction settings"], "")
         return 0
-    write_hooks(hooks_path, root, remove)
+    with settings_lock():
+        write_hooks(hooks_path, root, remove)
     skill = write_skill(Path.home() / ".agents" / "skills", remove)
     compact = write_compact_limit(codex_home / "config.toml", remove)
     if remove:
@@ -282,7 +301,7 @@ def setup(remove: bool = False, dry_run: bool = False) -> int:
         print(f"ctxmage: set Codex's auto-compact threshold to {install_compact_tokens(codex=True):,} tokens of growth "
               f"({COMPACT_KEY} in config.toml, subject to model caps and config overrides).")
     elif compact == "native":
-        print("ctxmage: using Codex model defaults (growth threshold support unconfirmed).")
+        print("ctxmage: using Codex model defaults.")
     elif compact == "kept":
         print(f"ctxmage: kept your Codex compaction settings.")
     elif compact == "unreadable":

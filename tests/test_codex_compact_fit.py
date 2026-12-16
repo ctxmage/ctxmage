@@ -14,6 +14,7 @@ from ctxmage import codex_setup
 @pytest.mark.parametrize("fixed", [275_000, 190_000, 160_000, 70_000, 20_000])
 @pytest.mark.parametrize("supported", [True, False])
 def test_codex_leaves_conversation_room(tmp_path, fixed, monkeypatch, supported):
+    monkeypatch.setenv("CTXMAGE_CODEX_GROWTH_LIMIT", "1")
     monkeypatch.setattr(codex_setup, "supports_body_scope", lambda: supported)
     monkeypatch.delenv("CTXMAGE_COMPACT_WINDOW", raising=False)
     path = tmp_path / "config.toml"
@@ -87,6 +88,7 @@ def test_codex_compaction_warning_once(tmp_path, monkeypatch, capsys, trigger, a
 
 
 def test_edited_budget_keeps_growth_scope(tmp_path, monkeypatch):
+    monkeypatch.setenv("CTXMAGE_CODEX_GROWTH_LIMIT", "1")
     monkeypatch.setattr(codex_setup, "supports_body_scope", lambda: True)
     monkeypatch.setenv("CTXMAGE_COMPACT_WINDOW", "145000")
     path = tmp_path / "config.toml"
