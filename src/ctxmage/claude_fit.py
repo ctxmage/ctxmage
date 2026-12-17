@@ -14,6 +14,10 @@ Two guards:
 - a PreCompact hook blocks an automatic compaction that couldn't free real room (`futile`), as
   long as the context is still far from the model's limit; near the limit the API has refused or
   soon will, and blocking would fail the request instead. Claude Code then carries on uncompacted.
+- the context right after a compaction can be far above the first call's: connectors load tool
+  definitions on demand, a compaction unloads them, and the agent loads them straight back. When a
+  compaction comes within a few calls of the last one (`rebound`), its context is the real floor:
+  the guard uses it, and the window is fitted to it, like a large fixed context.
 The docs don't say whether a running session picks up a changed window, so the block is what
 protects the current session; the raised window certainly applies from the next one.
 """
@@ -33,6 +37,9 @@ ROOM = 130_000          # conversation tokens a fitted window leaves before comp
 AFTER = 15_000          # what a compaction leaves besides the fixed part: summary + restored map
 NEAR_LIMIT = 50_000     # this close to the model's context limit, never block
 STEP = 50_000
+REBOUND_CALLS = 3       # a compaction this few calls after the last one is a rebound
+REBOUND = "rebound.json"
+TOOL_SEARCH = {"ToolSearch"}   # Claude Code's tool that loads deferred tool definitions
 HISTORY = "claude_fit_samples"
 FLOOR = "claude_window_floor"
 MAX_AGE = 14 * 86400
@@ -87,7 +94,8 @@ def fit_window(fixed: int, session_id: str) -> tuple[int, int] | None:
     current = setup_state()
     history = current.get(HISTORY, {})
     if "claude_" + WINDOW_KEY not in current or (
-            session_id in history and all(v[0] > time.time() - MAX_AGE for v in history.values())):
+            session_id in history and history[session_id][1] >= fixed
+            and all(v[0] > time.time() - MAX_AGE for v in history.values())):
         return None
     with settings_lock():
         state = setup_state()
@@ -97,7 +105,7 @@ def fit_window(fixed: int, session_id: str) -> tuple[int, int] | None:
         now = time.time()
         samples = {key: pair for key, pair in state.get(HISTORY, {}).items()
                    if pair[0] > now - MAX_AGE}
-        if session_id in samples and samples == state.get(HISTORY):
+        if session_id in samples and samples == state.get(HISTORY) and samples[session_id][1] >= fixed:
             return None
         settings = _claude_home() / "settings.json"
         raw = snapshot(settings)
@@ -106,7 +114,7 @@ def fit_window(fixed: int, session_id: str) -> tuple[int, int] | None:
         data = json.loads(raw.decode("utf-8-sig"))
         if data.get(WINDOW_KEY) != ours or _user_set_window(data):
             return None
-        samples[session_id] = [now, fixed]
+        samples[session_id] = [now, max(fixed, samples.get(session_id, [0, 0])[1])]
         state[HISTORY] = dict(list(samples.items())[-20:])
         peak = max(pair[1] for pair in state[HISTORY].values())
         # Older installations did not record the configured minimum. Keep
@@ -120,14 +128,16 @@ def fit_window(fixed: int, session_id: str) -> tuple[int, int] | None:
         return (ours, new) if new != ours else None
 
 
-def note(store, session_id: str, fixed: int, raised: tuple[int, int] | None, blocked: bool) -> None:
+def note(store, session_id: str, fixed: int, raised: tuple[int, int] | None, blocked: bool,
+         floor: int = 0) -> None:
     """Leave a message for this session's next prompt (`take_note`), at most once per session."""
     n = store.read_json(store.session_file(session_id, NOTICE), {}) or {}
     if session_id in n.get("told", []):
         return
     pending = n.get("pending") or {}
     n["pending"] = {"session": session_id, "fixed": fixed, "raised": raised or pending.get("raised"),
-                    "blocked": blocked or pending.get("blocked", False)}
+                    "blocked": blocked or pending.get("blocked", False),
+                    "floor": max(floor, pending.get("floor") or 0)}
     store.write_json(store.session_file(session_id, NOTICE), n)
 
 
@@ -140,9 +150,14 @@ def take_note(store, session_id: str) -> str | None:
     s["told"] = (s.get("told") or [])[-50:] + [session_id]
     store.write_json(store.session_file(session_id, NOTICE), s)
     k = lambda v: f"{round(v / 1000)}K"
-    text = (f"ctxmage: this setup sends about {k(n['fixed'])} tokens with every request before the "
-            "conversation starts (system prompt, tools, plugins, connectors, CLAUDE.md). Compaction can't "
-            "shrink that part.")
+    if n.get("floor"):
+        text = (f"ctxmage: right after a compaction this session is back at about {k(n['floor'])} tokens: "
+                "tools that connectors load on demand are dropped by the compaction and loaded straight "
+                "back, so compacting can't free room.")
+    else:
+        text = (f"ctxmage: this setup sends about {k(n['fixed'])} tokens with every request before the "
+                "conversation starts (system prompt, tools, plugins, connectors, CLAUDE.md). Compaction "
+                "can't shrink that part.")
     if n.get("raised"):
         old, new = n["raised"]
         if new < old:
@@ -162,6 +177,43 @@ def check_session(store, session_id: str, transcript_path: str) -> None:
     raised = fit_window(fixed, session_id) if fixed else None
     if raised:
         note(store, session_id, fixed, raised, blocked=False)
+
+
+def since_compact(path: str) -> tuple[int | None, bool]:
+    """(main-thread API calls since the latest compaction, whether the agent searched for tools
+    since then). (None, False) before any compaction."""
+    from .transcript import api_calls, stream_entries
+    since, searched = None, False
+    for entry, _ in stream_entries(path):
+        if entry.get("subtype") == "compact_boundary":
+            since, searched = 0, False
+        elif since is not None and entry.get("type") == "assistant" and not entry.get("isSidechain"):
+            since += sum(1 for call in api_calls([entry]) if not call.sidechain)
+            content = (entry.get("message") or {}).get("content")
+            searched |= isinstance(content, list) and any(
+                isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in TOOL_SEARCH
+                for b in content)
+    return since, searched
+
+
+def rebound_floor(store, session_id: str, path: str, context: int) -> int:
+    """The context this session returns to right after a compaction, once one has shown it (0 before).
+    A compaction within REBOUND_CALLS calls of the last one, with a tool search in between, means
+    the context refilled at once with tool definitions that connectors load on demand: every
+    compaction drops them and the agent loads them straight back. A quick refill from new content
+    (large file reads) is not a rebound: that compaction did free room. The floor holds while the context stays at or above it."""
+    f = store.session_file(session_id, REBOUND)
+    floor = (store.read_json(f, {}) or {}).get("floor", 0)
+    since, searched = since_compact(path)
+    if since is not None and since <= REBOUND_CALLS and searched:
+        if context > floor:
+            floor = context
+            store.write_json(f, {"floor": floor, "at": time.time()})
+    elif floor and context < floor:
+        # below the floor, the reloaded tools are evidently not all back: compacting can free room
+        floor = 0
+        store.write_json(f, {"floor": 0, "at": time.time()})
+    return floor
 
 
 def pre_compact(store, inp: dict) -> bool:
@@ -194,18 +246,25 @@ def pre_compact(store, inp: dict) -> bool:
                 for call in api_calls([entry]):
                     if not call.sidechain and call.context_tokens:
                         fixed, after_cut = call.context_tokens, False
+    floor = rebound_floor(store, inp["session_id"], path, latest.context_tokens)
+    rebound = floor > (fixed if not reliable else fixed + AFTER)
+    if rebound:
+        fixed, reliable, observed = floor, True, True
+    else:
+        observed = not reliable
     project = Path(inp["cwd"]) if inp.get("cwd") else None
     # The settings may hold a window this session hasn't picked up (a live reload is not
     # documented), but an automatic compaction only fires at or above the trigger in use.
     trigger = min(claude_trigger(latest.model, project, ours=-1), latest.context_tokens)
-    if not futile(latest.context_tokens, fixed, trigger, latest.model, observed=not reliable):
+    if not futile(latest.context_tokens, fixed, trigger, latest.model, observed=observed):
         return False
     try:
         raised = fit_window(fixed, inp["session_id"]) if reliable else None
     except (OSError, ValueError, RuntimeError):
         # A concurrent settings edit must not disable this session's guard.
         raised = None
-    note(store, inp["session_id"], fixed, raised, blocked=True)
+    note(store, inp["session_id"], fixed, raised, blocked=True, floor=floor if rebound else 0)
     store.append_jsonl("ledger.jsonl", {"kind": "compact_blocked", "session": inp["session_id"],
-                                        "context": latest.context_tokens, "fixed": fixed, "trigger": trigger})
+                                        "context": latest.context_tokens, "fixed": fixed, "trigger": trigger,
+                                        "rebound": rebound})
     return True

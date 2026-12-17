@@ -43,8 +43,11 @@ def configure_claude():
 
 
 class ClaudeCode:
-    def __init__(self, project, fixed, monkeypatch, name="S1", live_reload=False):
+    def __init__(self, project, fixed, monkeypatch, name="S1", live_reload=False, tools=0):
         self.project, self.fixed, self.mp, self.sid = project, fixed, monkeypatch, name
+        # tool definitions connectors load on demand: not in the first call, dropped by every
+        # compaction, and loaded straight back by the agent (as Claude Code 2.1.345 does)
+        self.tools, self.loaded = tools, 0
         self.live_reload = live_reload
         self.path = project / f"{name}.jsonl"
         self.path.write_text("")
@@ -70,14 +73,16 @@ class ClaudeCode:
         self.mp.setattr(sys, "stdout", sys.__stdout__)
         return out.getvalue()
 
-    def _call(self, text):
+    def _call(self, text, tool=None):
         self.n += 1
-        context = self.fixed + self.conv
+        context = self.fixed + self.loaded + self.conv
         if context >= LIMIT:
             raise ContextLimit(context)
         self._write({"type": "assistant", "uuid": f"{self.sid}-a{self.n}", "isSidechain": False,
                      "message": {"id": f"{self.sid}-m{self.n}", "model": MODEL,
-                                 "content": [{"type": "text", "text": text}],
+                                 "content": [{"type": "text", "text": text}] + (
+                                     [{"type": "tool_use", "id": f"{self.sid}-t{self.n}", "name": tool,
+                                       "input": {"query": "connector tools"}}] if tool else []),
                                  "usage": {"input_tokens": 3, "cache_read_input_tokens": context - 1003,
                                            "cache_creation_input_tokens": 1000, "output_tokens": 300}}})
 
@@ -85,8 +90,8 @@ class ClaudeCode:
         if self.live_reload:
             self.trigger = compact_point.claude_trigger(MODEL, self.project, ours=-1)
         in_a_row = 0
-        while self.fixed + self.conv >= self.trigger:
-            reactive = self.fixed + self.conv >= LIMIT - 20_000
+        while self.fixed + self.loaded + self.conv >= self.trigger:
+            reactive = self.fixed + self.loaded + self.conv >= LIMIT - 20_000
             out = self._hook("PreCompact", trigger="auto", custom_instructions="")
             try:
                 blocked = json.loads(out).get("decision") == "block"
@@ -94,26 +99,33 @@ class ClaudeCode:
                 blocked = False
             if blocked:
                 if reactive:            # the API already refused: blocking fails the request
-                    raise ContextLimit(self.fixed + self.conv)
+                    raise ContextLimit(self.fixed + self.loaded + self.conv)
                 self.blocked += 1
                 return
             self.compactions += 1
             in_a_row += 1
             if in_a_row > 3:
-                raise Thrash(f"{in_a_row - 1} compactions in a row left {self.fixed + self.conv:,} "
+                raise Thrash(f"{in_a_row - 1} compactions in a row left {self.fixed + self.loaded + self.conv:,} "
                              f"tokens, over the {self.trigger:,} trigger")
             self.conv = SUMMARY
             self._write({"type": "system", "subtype": "compact_boundary", "uuid": f"{self.sid}-b{self.n}"},
                         {"type": "user", "uuid": f"{self.sid}-s{self.n}", "isCompactSummary": True,
                          "message": {"role": "user", "content": "Summary of the conversation so far."}})
             self._hook("PostCompact", trigger="auto")
+            self.loaded = 0
             self._call("(continuing after compaction)")
+            if self.tools:                  # the agent searches for its tools again
+                self.loaded = self.tools
+                self._call("(tools loaded again)", tool="ToolSearch")
 
     def turn(self, i):
         self._write({"type": "user", "uuid": f"{self.sid}-u{i}",
                      "message": {"role": "user", "content": f"Step {i}: change module {i} and test it"}})
         restored = self._hook("UserPromptSubmit", prompt=f"Step {i}")
         self.conv += TURN + len(restored) // 4
+        if self.tools and not self.loaded:
+            self._call(f"Searching for the tools step {i} needs.", tool="ToolSearch")
+            self.loaded = self.tools
         self._call(f"Changed module {i}; tests pass.")
         self.messages.append(restored)
         self._hook("Stop")
@@ -189,3 +201,50 @@ def test_typical_fixed_context_keeps_the_200k_window(project, monkeypatch):
     session = ClaudeCode(project, 70_000, monkeypatch).run(30)
     assert session.trigger == 200_000 - 33_000
     assert session.compactions >= 3 and session.blocked == 0
+
+
+def test_tools_loaded_on_demand_never_thrash(project, monkeypatch):
+    """The reported loop: a ~123K first call, connector tools loaded on demand take the context to
+    ~275K, the fitted window compacts below that, and each compaction drops the tools, which the
+    agent loads straight back. Reproduced with Claude Code 2.1.345 and a fake connector."""
+    configure_claude()
+    first = ClaudeCode(project, 100_000, monkeypatch, tools=170_000)
+    assert first.trigger < 100_000 + 170_000 + SUMMARY        # the window ctxmage fits from the first call
+    first.run(30)                                              # no Thrash raised
+    assert first.compactions >= 1 and first.blocked >= 1
+    told = [m for m in first.messages if "loaded straight back" in m]
+    assert len(told) == 1 and "raised from" in told[0]
+    second = ClaudeCode(project, 100_000, monkeypatch, name="S2", tools=170_000)
+    assert second.trigger >= 100_000 + 170_000 + SUMMARY + 40_000
+    second.run(20)
+    assert second.blocked == 0
+
+
+def test_compactions_far_apart_are_not_a_rebound(project, monkeypatch):
+    configure_claude()
+    session = ClaudeCode(project, 70_000, monkeypatch).run(30)
+    from ctxmage.store import Store
+    assert session.compactions >= 3 and session.blocked == 0
+    assert not any("loaded straight back" in m for m in session.messages)
+
+
+def test_a_rebound_floor_lapses_once_the_context_is_below_it(tmp_path):
+    from ctxmage import claude_fit
+    from ctxmage.store import Store
+    store, t = Store(tmp_path / "p"), tmp_path / "t.jsonl"
+    call = lambda n, ctx: {"type": "assistant", "uuid": f"a{n}", "message": {"id": f"m{n}", "model": MODEL,
+                           "content": [], "usage": {"input_tokens": 1, "cache_read_input_tokens": ctx - 1,
+                                                    "output_tokens": 1}}}
+    boundary = {"type": "system", "subtype": "compact_boundary", "uuid": "b"}
+    search = call(2, 30_000)
+    search["message"]["content"] = [{"type": "tool_use", "id": "t", "name": "ToolSearch", "input": {}}]
+    rows = [call(1, 20_000), boundary, search, call(3, 150_000)]
+    reads = [call(1, 20_000), boundary, call(2, 60_000), call(3, 150_000)]
+    t.write_text("".join(json.dumps(r) + "\n" for r in reads))
+    assert claude_fit.rebound_floor(store, "S", str(t), 150_000) == 0            # new content, not a reload
+    t.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert claude_fit.rebound_floor(store, "S", str(t), 150_000) == 150_000      # refilled at once
+    rows += [call(n, 150_000) for n in range(4, 10)]
+    t.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    assert claude_fit.rebound_floor(store, "S", str(t), 155_000) == 150_000      # still carried
+    assert claude_fit.rebound_floor(store, "S", str(t), 120_000) == 0            # fewer tools loaded now

@@ -127,7 +127,8 @@ def on_pre_compact(inp, store, cfg):
         if claude_fit.pre_compact(store, inp):
             # proactive compaction only (claude_fit.futile never blocks near the limit): Claude Code carries on
             _out({"decision": "block", "reason": "ctxmage: compaction can't free room under this "
-                  "auto-compact window, because the fixed context fills it; skipped."})
+                  "auto-compact window, because what every request carries (the fixed context, or "
+                  "tools loaded straight back after the last compaction) fills it; skipped."})
             return
     before = engine.note_precompact(store, cfg, inp["session_id"], inp["transcript_path"], inp.get("trigger"))
     # A busy builder can still publish after the cut. Steer with the last
