@@ -7,7 +7,7 @@ mostly a synced tool list). Under ctxmage's 200K window Claude Code compacts at 
 such a setup every compaction leaves the context over the line, and Claude Code gives up with
 "Autocompact is thrashing".
 
-Two guards:
+Compaction safeguards:
 - the window ctxmage writes is at least the largest recent eligible input plus room for a
   conversation (`window_for`), at setup (from recent sessions) and whenever a session shows a
   different one (`fit_window`). A window the user set is never changed.
@@ -179,40 +179,45 @@ def check_session(store, session_id: str, transcript_path: str) -> None:
         note(store, session_id, fixed, raised, blocked=False)
 
 
-def since_compact(path: str) -> tuple[int | None, bool]:
-    """(main-thread API calls since the latest compaction, whether the agent searched for tools
-    since then). (None, False) before any compaction."""
+def search_refill(path: str) -> int:
+    """Measure input after a tool search within the first few calls after a cut.
+
+    Claude may split one response over several records. Collect tool names by
+    message ID and attribute growth only to the immediately preceding response.
+    A subsequent Read, for example, must not inflate the fitted window.
+    """
     from .transcript import api_calls, stream_entries
-    since, searched = None, False
+    calls = None
     for entry, _ in stream_entries(path):
+        if entry.get("isSidechain"):
+            continue
         if entry.get("subtype") == "compact_boundary":
-            since, searched = 0, False
-        elif since is not None and entry.get("type") == "assistant" and not entry.get("isSidechain"):
-            since += sum(1 for call in api_calls([entry]) if not call.sidechain)
-            content = (entry.get("message") or {}).get("content")
-            searched |= isinstance(content, list) and any(
-                isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in TOOL_SEARCH
-                for b in content)
-    return since, searched
+            calls = {}
+            continue
+        if calls is None or len(calls) > REBOUND_CALLS or entry.get("type") != "assistant":
+            continue
+        for call in api_calls([entry]):
+            tools = calls.setdefault(call.message_id, (0, set()))[1]
+            content = entry["message"].get("content")
+            if isinstance(content, list):
+                tools.update(b.get("name") for b in content
+                             if isinstance(b, dict) and b.get("type") == "tool_use")
+            calls[call.message_id] = (call.context_tokens, tools)
+    if not calls or len(calls) > REBOUND_CALLS:
+        return 0
+    steps = list(calls.values())
+    return max((after for (before, tools), (after, _) in zip(steps, steps[1:])
+                if tools == TOOL_SEARCH and before and after > before), default=0)
 
 
 def rebound_floor(store, session_id: str, path: str, context: int) -> int:
-    """The context this session returns to right after a compaction, once one has shown it (0 before).
-    A compaction within REBOUND_CALLS calls of the last one, with a tool search in between, means
-    the context refilled at once with tool definitions that connectors load on demand: every
-    compaction drops them and the agent loads them straight back. A quick refill from new content
-    (large file reads) is not a rebound: that compaction did free room. The floor holds while the context stays at or above it."""
+    """Keep the measured refill while the session still carries that much context."""
     f = store.session_file(session_id, REBOUND)
-    floor = (store.read_json(f, {}) or {}).get("floor", 0)
-    since, searched = since_compact(path)
-    if since is not None and since <= REBOUND_CALLS and searched:
-        if context > floor:
-            floor = context
-            store.write_json(f, {"floor": floor, "at": time.time()})
-    elif floor and context < floor:
-        # below the floor, the reloaded tools are evidently not all back: compacting can free room
-        floor = 0
-        store.write_json(f, {"floor": 0, "at": time.time()})
+    previous = (store.read_json(f, {}) or {}).get("floor", 0)
+    refill = search_refill(path)
+    floor = max(previous if previous <= context else 0, refill if 0 <= context - refill < MIN_FREE else 0)
+    if floor != previous:
+        store.write_json(f, {"floor": floor, "at": time.time()})
     return floor
 
 

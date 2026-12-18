@@ -83,6 +83,19 @@ def on_session_start(inp, store, cfg):
         text = engine.consume_pending(store, cfg, inp["session_id"], inp.get("transcript_path"), agent=AGENT)
     else:
         return
+    if AGENT == "codex" and src == "compact":
+        from . import codex_fit
+        note = codex_fit.take_refill_warning(store, inp["session_id"])
+        if note:
+            guidance = codex_fit.GUIDANCE
+            if not cfg.restore_on_compact:
+                _out({"systemMessage": note})
+            elif text:
+                _context("SessionStart", guidance + "\n\n" + text, note)
+            else:
+                _out({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                             "additionalContext": guidance}, "systemMessage": note})
+            return
     if text:
         _context("SessionStart", text)
 

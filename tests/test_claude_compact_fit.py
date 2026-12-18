@@ -113,10 +113,10 @@ class ClaudeCode:
                          "message": {"role": "user", "content": "Summary of the conversation so far."}})
             self._hook("PostCompact", trigger="auto")
             self.loaded = 0
-            self._call("(continuing after compaction)")
+            self._call("(continuing after compaction)", tool="ToolSearch" if self.tools else None)
             if self.tools:                  # the agent searches for its tools again
                 self.loaded = self.tools
-                self._call("(tools loaded again)", tool="ToolSearch")
+                self._call("(tools loaded again)")
 
     def turn(self, i):
         self._write({"type": "user", "uuid": f"{self.sid}-u{i}",
@@ -248,3 +248,24 @@ def test_a_rebound_floor_lapses_once_the_context_is_below_it(tmp_path):
     t.write_text("".join(json.dumps(r) + "\n" for r in rows))
     assert claude_fit.rebound_floor(store, "S", str(t), 155_000) == 150_000      # still carried
     assert claude_fit.rebound_floor(store, "S", str(t), 120_000) == 0            # fewer tools loaded now
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_split_tool_search_and_subsequent_read(tmp_path, read):
+    from ctxmage import claude_fit
+    from ctxmage.store import Store
+
+    path = tmp_path / "t.jsonl"
+    rows = [dict(type="system", subtype="compact_boundary")]
+    def call(mid, tokens, tool=None):
+        rows.append(dict(type="assistant", message=dict(id=mid, model=MODEL,
+            usage=dict(input_tokens=tokens), content=[dict(type="tool_use", name=tool)] if tool else [])))
+    call("a", 30_000)
+    call("a", 30_000, "ToolSearch")
+    call("b", 32_000 if read else 170_000)
+    call("b", 32_000 if read else 170_000, "Read" if read else None)
+    if read:
+        call("c", 170_000)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    floor = claude_fit.rebound_floor(Store(tmp_path), "s", str(path), 170_000)
+    assert floor == (0 if read else 170_000)
