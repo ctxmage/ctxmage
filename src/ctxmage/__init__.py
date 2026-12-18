@@ -1,5 +1,5 @@
 """ctxmage: a live context map of a Claude Code or Codex session, used to save tokens."""
-__version__ = "0.3.4"
+__version__ = "0.3.5"
 
 EDITION_GROUP = "ctxmage.edition"
 

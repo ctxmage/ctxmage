@@ -123,3 +123,49 @@ def test_scope_probe_requires_positive_evidence(monkeypatch):
     assert not codex_setup.supports_body_scope()
     assert not codex_setup.supports_body_scope()
     assert codex_setup.supports_body_scope()
+
+
+@pytest.mark.parametrize("case", ["rapid", "fallback", "slow", "large_output", "manual", "new_prompt"])
+def test_codex_rapid_refill_during_turn(tmp_path, monkeypatch, capsys, case):
+    from ctxmage import codex_fit, hooks
+    from ctxmage.config import Config
+    from ctxmage.store import Store
+
+    monkeypatch.setattr(hooks, "AGENT", "codex")
+    monkeypatch.setattr(hooks.engine, "restore_after_compact", lambda *a, **kw: "map")
+    path = tmp_path / "rollout.jsonl"
+    path.touch()
+    store = Store(tmp_path)
+    inp = dict(session_id="s", transcript_path=str(path), trigger="auto", source="compact")
+
+    def append(kind, **payload):
+        with path.open("a") as f:
+            f.write(json.dumps(dict(type=kind, payload=payload)) + "\n")
+
+    for i in range(2):
+        codex_fit.observe(store, inp, before=270_000)
+        append("compacted")
+        if case == "large_output":
+            append("response_item", type="function_call_output", output="x" * 500_000)
+        if case == "new_prompt":
+            append("event_msg", type="user_message", message="more")
+        sizes = [100_000, 130_000, 190_000, 270_000] if case == "slow" else [100_000, 270_000]
+        for j, size in enumerate(sizes):
+            for _ in range(2):
+                append("token_usage_record", response_id=f"{i}-{j}", usage={"input_tokens": size})
+                append("event_msg", type="token_count", info={"total_token_usage": {"input_tokens": j},
+                       "last_token_usage": {"input_tokens": size}})
+    if case == "manual":
+        inp["trigger"] = "manual"
+    codex_fit.observe(store, inp, before=270_000)
+    if case == "fallback":
+        assert "CTXMAGE_CODEX_GROWTH_LIMIT=0" in codex_fit.observe(store, inp)
+        assert codex_fit.observe(store, inp) is None
+        return
+    hooks.on_session_start(inp, store, Config())
+    output = json.loads(capsys.readouterr().out)
+    context = output["hookSpecificOutput"]["additionalContext"]
+    assert "map" in context
+    assert ("reloaded" in context) == (case == "rapid")
+    assert ("CTXMAGE_CODEX_GROWTH_LIMIT=0" in output["systemMessage"]) == (case == "rapid")
+    assert codex_fit.observe(store, inp) is None

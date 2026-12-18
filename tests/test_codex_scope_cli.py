@@ -50,8 +50,12 @@ def test_codex_compaction_matches_native_on_first_tool_step(tmp_path, model, tok
         path = home / "config.toml"
         path.write_text("" if mode == "native" else
                         "model_auto_compact_token_limit = 200000  # set by ctxmage setup\n")
-        if mode in ("migrated", "repeated"):
+        if mode in ("migrated", "repeated", "refill", "disabled"):
             assert codex_setup.write_compact_limit(path) == "set"
+        if mode == "disabled":
+            with monkeypatch.context() as patch:
+                patch.setenv("CTXMAGE_CODEX_GROWTH_LIMIT", "0")
+                assert codex_setup.write_compact_limit(path) == "native"
         with path.open("a") as f:
             f.write(f'''model_provider = "localtest"
 model = "{model}"
@@ -91,6 +95,12 @@ stream_max_retries = 0
                         server.inputs.append(server.inputs[-1])
                 server.inputs.append(tokens)
                 assert run("repeated") == (100, 11)  # 88 tools + 11 cuts + final answer
+                # Tool definitions disappear after each summary and reload on
+                # the next step. Verify the recovery suggested by the warning.
+                server.inputs = [100_000, 270_000, 270_000] * 5 + [100_000]
+                server.tools = set(range(15))
+                assert run("refill") == (16, 5)
+                assert run("disabled") == (16, 0)
         finally:
             server.shutdown()
             thread.join()

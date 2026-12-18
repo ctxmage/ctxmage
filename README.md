@@ -135,7 +135,7 @@ To start a fresh conversation instead, run `/ctxmage:map-reset [focus]`, then `/
 
 ### Codex
 
-Set `CTXMAGE_CODEX_GROWTH_LIMIT=1` during setup only if every Codex client sharing your configuration supports `body_after_prefix`. Setup remembers your choice and budget across updates. Set it to `0` during setup to disable the limit.
+Set `CTXMAGE_CODEX_GROWTH_LIMIT=1` during setup only if every Codex client sharing your configuration supports `body_after_prefix`. Setup remembers your choice and budget across updates. If ctxmage warns that context repeatedly refilled after compaction, set it to `0` during setup to disable the limit and start a new thread.
 
 Ask Codex to recall earlier details, show the map, choose a focus, or report savings in plain language. Your agent can use recall throughout the session.
 

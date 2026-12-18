@@ -83,6 +83,19 @@ def on_session_start(inp, store, cfg):
         text = engine.consume_pending(store, cfg, inp["session_id"], inp.get("transcript_path"), agent=AGENT)
     else:
         return
+    if AGENT == "codex" and src == "compact":
+        from . import codex_fit
+        note = codex_fit.take_refill_warning(store, inp["session_id"])
+        if note:
+            guidance = codex_fit.GUIDANCE
+            if not cfg.restore_on_compact:
+                _out({"systemMessage": note})
+            elif text:
+                _context("SessionStart", guidance + "\n\n" + text, note)
+            else:
+                _out({"hookSpecificOutput": {"hookEventName": "SessionStart",
+                                             "additionalContext": guidance}, "systemMessage": note})
+            return
     if text:
         _context("SessionStart", text)
 
@@ -127,7 +140,8 @@ def on_pre_compact(inp, store, cfg):
         if claude_fit.pre_compact(store, inp):
             # proactive compaction only (claude_fit.futile never blocks near the limit): Claude Code carries on
             _out({"decision": "block", "reason": "ctxmage: compaction can't free room under this "
-                  "auto-compact window, because the fixed context fills it; skipped."})
+                  "auto-compact window, because what every request carries (the fixed context, or "
+                  "tools loaded straight back after the last compaction) fills it; skipped."})
             return
     before = engine.note_precompact(store, cfg, inp["session_id"], inp["transcript_path"], inp.get("trigger"))
     # A busy builder can still publish after the cut. Steer with the last
