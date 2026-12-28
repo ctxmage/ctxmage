@@ -204,6 +204,10 @@ see [TESTING.md](TESTING.md). PR CI tests real installation with simulated agent
 events on Windows, macOS and Linux; the separate live acceptance workflow uses
 dedicated test credentials and runs only when requested.
 
+## Design partners (Pro)
+
+I'm shaping a Pro version for heavy users and teams. If you run long Claude Code or Codex sessions and want free early access in exchange for honest feedback, DM [@LekachRan](https://x.com/LekachRani) on 𝕏 or email [ran.lekach@ctxmage.com](mailto:ran.lekach@ctxmage.com?subject=ctxmage%20Pro%20design%20partner).
+
 ## Licence
 
 Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
