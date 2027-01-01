@@ -202,6 +202,18 @@ def test_reset_then_clear_injects_once(big_store, tmp_path):
     assert rh[0]["from_session"] == "OLD" and rh[0]["session"] == "NEW"
 
 
+@pytest.mark.parametrize("model,base,cached,write,output", [
+    ("claude-opus-5-6", 4, 0.20, 5, 20),
+    ("claude-sonnet-5-6", 2, 0.10, 2.50, 10),
+])
+def test_current_claude_models_are_priced(model, base, cached, write, output):
+    m = 1_000_000
+    assert PRICING.cost(model, input_tokens=m) == base
+    assert PRICING.cost(model, cache_read=m) == cached
+    assert PRICING.cost(model, cache_write=m) == write
+    assert PRICING.cost(model, output_tokens=m) == output
+
+
 def test_pricing_handles_1h_cache_writes(monkeypatch):
     # default matches Claude Code's own total_cost_usd: 1h writes at the 5-minute rate
     c = PRICING.cost("claude-opus-5-5", cache_write=1000, cache_write_1h=1000)
